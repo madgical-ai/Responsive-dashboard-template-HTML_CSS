@@ -1,12 +1,10 @@
-name: CI/CD Pipeline
+name: Deploy
 
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
 
 jobs:
-  build-and-deploy:
+  deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -31,20 +29,9 @@ jobs:
           CMD ["nginx", "-g", "daemon off;"]
           EOF
 
-      - name: Verify Dockerfile
-        run: |
-          echo "--- Dockerfile contents ---"
-          cat Dockerfile
-          echo "--- Build context files ---"
-          ls -la
-
       - name: Build Docker image
         run: |
           docker build --progress=plain -t responsive-dashboard:${{ github.sha }} .
-
-      - name: Verify image builds
-        run: |
-          docker image inspect responsive-dashboard:${{ github.sha }} > /dev/null && echo "Image built successfully"
 
       - name: Deploy container
         run: |
