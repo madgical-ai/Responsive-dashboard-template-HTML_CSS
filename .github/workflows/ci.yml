@@ -12,6 +12,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Create .dockerignore
+        run: |
+          cat > .dockerignore <<'EOF'
+          .git
+          .github
+          node_modules
+          *.md
+          .gitignore
+          EOF
+
       - name: Create corrected Dockerfile
         run: |
           cat > Dockerfile <<'EOF'
@@ -21,9 +31,16 @@ jobs:
           CMD ["nginx", "-g", "daemon off;"]
           EOF
 
+      - name: Verify Dockerfile
+        run: |
+          echo "--- Dockerfile contents ---"
+          cat Dockerfile
+          echo "--- Build context files ---"
+          ls -la
+
       - name: Build Docker image
         run: |
-          docker build -t responsive-dashboard:${{ github.sha }} .
+          docker build --progress=plain -t responsive-dashboard:${{ github.sha }} .
 
       - name: Verify image builds
         run: |
