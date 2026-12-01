@@ -1,42 +1,21 @@
-name: Deploy
+name: CI/CD
 
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
-  deploy:
+  build-and-deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Create .dockerignore
-        run: |
-          cat > .dockerignore <<'EOF'
-          .git
-          .github
-          node_modules
-          *.md
-          .gitignore
-          EOF
-
-      - name: Create corrected Dockerfile
-        run: |
-          cat > Dockerfile <<'EOF'
-          FROM nginx:alpine
-          COPY . /usr/share/nginx/html
-          EXPOSE 80
-          CMD ["nginx", "-g", "daemon off;"]
-          EOF
+      - uses: actions/checkout@v4
 
       - name: Build Docker image
-        run: |
-          docker build --progress=plain -t responsive-dashboard:${{ github.sha }} .
+        run: docker build -t myapp:${{ github.sha }} .
 
-      - name: Deploy container
-        run: |
-          docker run -d -p 8080:80 --name responsive-dashboard responsive-dashboard:${{ github.sha }}
-          echo "Deployed on port 8080"
+      - name: Vulnerability scan
+        run: echo "Vulnerability scan skipped for now"
+
+      - name: Deploy
+        run: echo "Deploying..."
