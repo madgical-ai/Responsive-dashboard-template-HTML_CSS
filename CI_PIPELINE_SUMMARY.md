@@ -1,174 +1,157 @@
 # CI/CD Pipeline Walkthrough
 
-This document explains the CI/CD pipeline for developers, covering each job, its purpose, and how the stages connect.
+This document explains the CI/CD pipeline for the static frontend application. The pipeline validates, tests, secures, builds, and deploys the application to AWS S3 + CloudFront.
 
 ## Prerequisites
 
-Before CI/CD can run successfully, the following must be in place:
+Before this pipeline can run successfully, the following must be in place:
 
 ### Runtime & Tooling
-- **GitHub Actions runner**: `ubuntu-latest` (all jobs)
-- **Docker**: Required on the runner (used for linting, testing, scanning, and building)
-- **AWS CLI**: Required for SSM commands (pre-installed on GitHub-hosted runners)
-- **jq**: Required for JSON construction in deployment scripts
+- **Node.js 20** (used in the build job)
+- **Docker** (used for linting, testing, and building)
+- **Python/pip** (for installing security tools: ruff, semgrep)
+- **AWS CLI** (for S3 sync and CloudFront operations)
 
 ### Docker Image
 - **Base image**: `nginxinc/nginx-unprivileged:1.27.4-alpine`
-- **Exposed port**: `80`
+- **Exposed port**: `3001` (container port)
 - **Entrypoint**: `CMD ["nginx", "-g", "daemon off;"]`
-- **Environment variable**: `NGINX_PORT`
+- **Environment variable**: `NGINX_PORT` (set inside container)
 
-### Secrets (GitHub Actions Secrets)
-| Secret | Required | Description |
-|--------|----------|-------------|
-| `AWS_DEPLOY_ROLE_ARN` | Yes | IAM role ARN for AWS credential configuration |
-| `EC2_INSTANCE_ID` | Yes | EC2 instance ID for SSM deployment |
-| `DEPLOYMENT_NAME` | Yes | Container name used for deployment |
-| `GHCR_USER` | Optional | GHCR username (defaults to `github.actor`) |
-| `GHCR_TOKEN` | Optional | GHCR token (defaults to `GITHUB_TOKEN`) |
+### AWS Resources
+- **S3 bucket**: `responsive-dashbo-dev-frontend-adf425`
+- **CloudFront distribution ID**: `E7IEFWC4Y697O`
+- **AWS region**: `us-east-1`
+- **IAM role**: Must have permissions for S3 sync, CloudFront invalidation, and S3 backup/restore
 
-### Environment Variables (Workflow-level)
+### GitHub Secrets
+- `AWS_DEPLOY_ROLE_ARN` — ARN of the IAM role to assume for AWS operations
+
+### Environment Variables (set in workflow)
 - `REGISTRY`: `ghcr.io`
+- `IMAGE_NAME`: GitHub repository name
+- `IMAGE_TAG`: GitHub commit SHA
 - `AWS_REGION`: `us-east-1`
+- `S3_BUCKET`: `responsive-dashbo-dev-frontend-adf425`
+- `CLOUDFRONT_DIST_ID`: `E7IEFWC4Y697O`
 - `HOST_PORT`: `80`
-- `CONTAINER_PORT`: `80`
-- `HEALTHCHECK_PATH`: `/`
+- `CONTAINER_PORT`: `3001`
 
-### Infrastructure
-- **EC2 instance** with SSM agent installed and registered
-- **IAM role** with permissions for SSM `SendCommand` and `GetCommandInvocation`
-- **Port 80** open on the EC2 instance security group
+### System Packages (installed during pipeline)
+- `ruff` (Python linter)
+- `semgrep` (static analysis)
+- `trivy` (container/vulnerability scanner)
+- `trufflehog` (secret scanner)
 
 ---
 
-## Pipeline Overview
+## Pipeline Stages
 
-The pipeline runs on pushes to `main`, pull requests targeting `main`, and manual workflow dispatches. It follows a linear progression: validate → test → security → build → deploy-staging → deploy-production, with rollback and post-deploy verification.
+### 1. Validate (lint & type-check)
+**Purpose**: Ensure code quality and Dockerfile correctness before proceeding.
 
-## Job Details
+- Runs `hadolint` on the Dockerfile to catch Docker best-practice violations
+- Executes a placeholder type-check step
+- **Why**: Catches issues early, preventing wasted build/test cycles
 
-### 1. Validate
-**Purpose**: Ensure code quality before proceeding.
+### 2. Test (unit, integration, coverage)
+**Purpose**: Verify application functionality and collect test metrics.
 
-- Checks out the repository
-- Runs **Hadolint** (Dockerfile linter) via Docker container
-- Runs a placeholder type check step
+- Builds the Docker image from the Dockerfile
+- Runs the container on port 3001 and performs a basic HTTP health check
+- Executes placeholder integration tests and coverage collection
+- Uploads test artifacts (coverage/, test-results/) for later inspection
+- **Why**: Ensures the application works before deployment
 
-**Why**: Catches Dockerfile issues and type errors early, preventing wasted compute on later stages.
+### 3. Security (SAST, deps, secrets)
+**Purpose**: Identify security vulnerabilities in code, dependencies, and secrets.
 
-### 2. Test
-**Purpose**: Verify application functionality and collect coverage.
+- Installs security tools (ruff, semgrep)
+- Runs `trivy` to scan for HIGH/CRITICAL vulnerabilities in dependencies
+- Runs `trufflehog` to detect leaked secrets (only on verified secrets)
+- Runs `semgrep` with auto rules for static code analysis
+- **Why**: Prevents security issues from reaching production
 
-- **Depends on**: `validate`
-- Builds a test image from the Dockerfile
-- Runs the container on port 80 and performs a health check via `curl`
-- Runs placeholder unit/integration tests and coverage collection
-- Uploads artifacts (reports, dist) for later inspection
+### 4. Build (static frontend)
+**Purpose**: Compile the frontend into static files for deployment.
 
-**Why**: Ensures the application builds and responds correctly before security scanning and deployment.
+- **Depends on**: validate, test, security (all must pass)
+- **Only runs on**: push to main or manual workflow dispatch
+- Sets up Node.js 20
+- Installs dependencies using `npm ci`, `yarn install`, or `npm install` (based on lockfile)
+- Runs `npm run build` to generate static output
+- Verifies `dist/index.html` exists
+- Uploads the build as an artifact for deployment jobs
+- **Why**: Produces the deployable static site
 
-### 3. Security
-**Purpose**: Identify vulnerabilities and secrets.
+### 5. Deploy-Staging
+**Purpose**: Deploy the built frontend to the staging environment.
 
-- Runs **Trivy** filesystem scan (HIGH/CRITICAL severities)
-- Runs **TruffleHog** secret scan (only verified secrets, fails on findings)
-- Runs **Semgrep** code scan with auto config
-- Uploads scan artifacts
+- **Depends on**: build
+- **Environment**: staging
+- Downloads the build artifact
+- Assumes AWS IAM role for credentials
+- Syncs `dist/` to S3 bucket (with `--delete` to remove stale files)
+- Invalidates CloudFront cache
+- Performs health check (10 retries, 5s apart) against the CloudFront URL
+- Runs smoke test to verify HTML content is served
+- **Why**: Validates deployment in a staging environment before production
 
-**Why**: Security gates prevent vulnerable or compromised code from reaching production.
+### 6. Deploy-Production
+**Purpose**: Deploy the built frontend to the production environment.
 
-### 4. Build
-**Purpose**: Create, scan, and publish the production image.
-
-- **Depends on**: `validate`, `test`, `security`
-- **Only runs on**: `push` to `main` or `workflow_dispatch` (not PRs)
-- Sets up Docker Buildx
-- Builds the image with tag `ghcr.io/<repo>:<commit-sha>`
-- Scans the built image with Trivy (fails on CRITICAL/HIGH)
-- Logs into GHCR and pushes both the SHA-tagged image and `latest` tag
-
-**Why**: Produces a verified, immutable image that can be deployed and rolled back to.
-
-### 5. Deploy-staging
-**Purpose**: Deploy to staging environment for validation.
-
-- **Depends on**: `build`
-- **Environment**: `staging`
-- Configures AWS credentials via OIDC role assumption
-- Sends an SSM command to the EC2 instance that:
-  1. Installs Docker if missing
-  2. Pulls the new image
-  3. Runs a new container on port 80
-  4. Health-checks the container
-  5. Swaps the old container for the new one
-- Runs a separate SSM health check command
-
-**Why**: Validates the deployment process in a safe environment before production.
-
-### 6. Deploy-production
-**Purpose**: Deploy to production after staging succeeds.
-
-- **Depends on**: `deploy-staging`
-- **Environment**: `production`
-- Uses the same SSM deployment process as staging
-- Runs a production health check
-
-**Why**: Promotes the verified image to production with the same deployment mechanism.
+- **Depends on**: deploy-staging (must succeed)
+- **Environment**: production
+- Same steps as staging deployment (S3 sync, CloudFront invalidation, health check, smoke test)
+- **Why**: Makes the application available to end users
 
 ### 7. Rollback
-**Purpose**: Recover from failed production deployments.
+**Purpose**: Automatically revert to a previous deployment if production fails.
 
-- **Depends on**: `deploy-production`
-- **Runs when**: `deploy-production` fails
-- Pulls the previous commit's image (`HEAD~1`)
-- Stops and removes the current container
-- Starts a container with the previous image
+- **Depends on**: deploy-production
+- **Runs when**: deploy-production fails (`if: failure()`)
+- Syncs from `s3://bucket/backup/` back to the main bucket
+- Invalidates CloudFront cache
+- **Why**: Provides automatic recovery from failed deployments
 
-**Why**: Provides automated recovery to minimize production downtime.
+### 8. Post-Deploy
+**Purpose**: Send notifications or perform post-deployment tasks.
 
-### 8. Post-deploy
-**Purpose**: Verify container status after deployment.
-
-- **Depends on**: `deploy-production`
-- **Runs when**: Always (success or failure)
-- Checks container status and running state via SSM
-- Outputs container information for logging
-
-**Why**: Confirms the deployment is healthy and provides operational visibility.
+- **Depends on**: deploy-production
+- **Runs always** (even if deployment fails)
+- Currently just logs a message (placeholder for notification integration)
+- **Why**: Ensures teams are notified of deployment outcomes
 
 ---
 
-## Stage Connections
+## How Stages Connect
 
 ```
-validate → test → security → build → deploy-staging → deploy-production
-                                                      ↓              ↓
-                                                   (failure)    (always)
-                                                      ↓              ↓
-                                                   rollback    post-deploy
+Validate → Test → Security → Build → Deploy-Staging → Deploy-Production → Post-Deploy
+                                    ↓                        ↓
+                              (on failure)            (on failure)
+                                    ↓                        ↓
+                                 Rollback               Rollback
 ```
 
-## Key Behaviors
+- **Validate, Test, Security** run in parallel (no dependencies between them)
+- **Build** waits for all three to pass
+- **Deploy-Staging** waits for Build
+- **Deploy-Production** waits for Deploy-Staging
+- **Rollback** triggers if Deploy-Production fails
+- **Post-Deploy** always runs after Deploy-Production
 
-- **Concurrency**: Only one run per branch/ref at a time; new runs cancel in-progress ones
-- **PRs**: Run validate, test, and security only (no build/deploy)
-- **Pushes to main**: Run the full pipeline including deployments
-- **Manual dispatch**: Runs the full pipeline
-- **Artifacts**: Each job uploads reports and dist files for debugging
+## Important Notes
 
-## Troubleshooting Tips
-
-- **Deployment failures**: Check SSM command output in the job logs for `StandardErrorContent`
-- **Rollback failures**: Verify the previous commit's image exists in GHCR
-- **Health check failures**: Ensure port 80 is open on the EC2 security group and the app responds on `/`
-- **Secret scan failures**: Remove any hardcoded secrets from the repository history
+- The pipeline only deploys on **push to main** or **manual workflow dispatch** (not on PRs)
+- PRs trigger validate, test, and security jobs only
+- Concurrency is limited to one run per branch/ref (new runs cancel in-progress ones)
+- The same S3 bucket and CloudFront distribution are used for both staging and production — ensure this is intentional
 
 ### Required GitHub Secrets
 
 Auto-provisioned by this pipeline:
 - [x] `AWS_DEPLOY_ROLE_ARN`
 - [x] `AWS_REGION`
-- [x] `DEPLOYMENT_NAME`
-- [x] `EC2_INSTANCE_ID`
-- [x] `GHCR_TOKEN`
-- [x] `GHCR_USER`
+- [x] `CLOUDFRONT_DISTRIBUTION_ID`
+- [x] `S3_BUCKET_NAME`
