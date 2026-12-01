@@ -9,7 +9,7 @@ LABEL org.opencontainers.image.title="Responsive Dashboard Template" \
       org.opencontainers.image.licenses="MIT" \
       maintainer="AI DevOps Agent"
 
-ENV NGINX_PORT=80 \
+ENV NGINX_PORT=3001 \
     NGINX_ENTRYPOINT_QUIET_LOGS=1
 
 # Upgrade all packages to pull in security fixes (run as root, then drop back)
@@ -17,8 +17,8 @@ USER root
 RUN apk upgrade --no-cache \
     && printf '%s\n' \
       'server {' \
-      '    listen       80;' \
-      '    listen       [::]:80;' \
+      '    listen       3001;' \
+      '    listen       [::]:3001;' \
       '    server_name  _;' \
       '' \
       '    root   /usr/share/nginx/html;' \
@@ -70,7 +70,7 @@ COPY --chown=101:101 imgs/ /usr/share/nginx/html/imgs/
 # Run as the image's non-root nginx user
 USER 101
 
-EXPOSE 80
+EXPOSE 3001
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -q -O /dev/null "http://127.0.0.1:${NGINX_PORT}/healthz" || exit 1
