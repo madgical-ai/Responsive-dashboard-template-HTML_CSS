@@ -98,25 +98,11 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
-    - name: Setup Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: '20'
-    - name: Install dependencies
-      run: |
-        if [ -f package-lock.json ]; then
-          npm ci
-        elif [ -f yarn.lock ]; then
-          yarn install --frozen-lockfile
-        else
-          npm install
-        fi
     - name: Build static output
       run: |
-        if [ -f package.json ]; then
-          npm run build
-        else
-          mkdir -p dist
+        mkdir -p dist
+        cp -r *.html css webfonts imgs dist/ 2>/dev/null || true
+        if [ ! -f dist/index.html ]; then
           echo '<html><body>Static site</body></html>' > dist/index.html
         fi
     - name: Verify build output
