@@ -6,6 +6,7 @@ on:
   pull_request:
     branches:
     - main
+  workflow_dispatch:
 permissions:
   contents: read
   id-token: write
@@ -44,8 +45,10 @@ jobs:
     - name: Build test image
       run: docker build -t ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} .
     - name: Execute unit_test
-      run: docker run --rm -d -p 3001:3001 --name test-app ${{ env.IMAGE_NAME }}:${{
-        env.IMAGE_TAG }} && sleep 2 && (curl -f http://localhost:3001 || exit 1)
+      run: |
+        docker run --rm -d -p 3001:3001 --name test-app ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+        sleep 2
+        curl -f http://localhost:3001 || exit 1
     - name: Execute integration_test
       run: echo 'Executing integration_test'
     - name: Execute coverage
