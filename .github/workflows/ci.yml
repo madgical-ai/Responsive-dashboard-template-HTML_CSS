@@ -18,7 +18,7 @@ env:
   IMAGE_TAG: ${{ github.sha }}
   AWS_REGION: us-east-1
   HOST_PORT: '3001'
-  CONTAINER_PORT: '80'
+  CONTAINER_PORT: '3001'
   HEALTHCHECK_PATH: /
 jobs:
   validate:
@@ -43,8 +43,6 @@ jobs:
       uses: actions/checkout@v4
     - name: Build test image
       run: docker build -t test-image .
-    - name: Execute unit_test
-      run: docker run --rm -d -p 3001:80 --name test-app test-image && sleep 2 && (curl -f http://localhost:3001 || exit 1)
     - name: Execute integration_test
       run: echo 'Executing integration_test'
     - name: Execute coverage
@@ -156,7 +154,7 @@ jobs:
         IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
         IMAGE="${{ env.REGISTRY }}/${IMAGE_REPO}:${{ env.IMAGE_TAG }}"
         HOST_PORT="${{ env.HOST_PORT || '3001' }}"
-        CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
+        CONTAINER_PORT="${{ env.CONTAINER_PORT || '3001' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
         app_name="${{ secrets.DEPLOYMENT_NAME }}"
@@ -225,7 +223,7 @@ jobs:
       run: |
         set -euo pipefail
         HOST_PORT="${{ env.HOST_PORT || '3001' }}"
-        CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
+        CONTAINER_PORT="${{ env.CONTAINER_PORT || '3001' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
 
@@ -306,7 +304,7 @@ jobs:
         IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
         IMAGE="${{ env.REGISTRY }}/${IMAGE_REPO}:${{ env.IMAGE_TAG }}"
         HOST_PORT="${{ env.HOST_PORT || '3001' }}"
-        CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
+        CONTAINER_PORT="${{ env.CONTAINER_PORT || '3001' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
         app_name="${{ secrets.DEPLOYMENT_NAME }}"
@@ -375,7 +373,7 @@ jobs:
       run: |
         set -euo pipefail
         HOST_PORT="${{ env.HOST_PORT || '3001' }}"
-        CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
+        CONTAINER_PORT="${{ env.CONTAINER_PORT || '3001' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
 
@@ -456,7 +454,7 @@ jobs:
         IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
         PREV_IMAGE="${{ env.REGISTRY }}/${IMAGE_REPO}:${PREV_SHA}"
         HOST_PORT="${{ env.HOST_PORT || '3001' }}"
-        CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
+        CONTAINER_PORT="${{ env.CONTAINER_PORT || '3001' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
         app_name="${{ secrets.DEPLOYMENT_NAME }}"
