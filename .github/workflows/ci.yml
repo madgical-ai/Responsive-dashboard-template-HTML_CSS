@@ -17,9 +17,9 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository_owner }}/${{ github.event.repository.name }}
   IMAGE_TAG: ${{ github.sha }}
-  AWS_REGION: us-east-1
-  S3_BUCKET: responsive-dashbo-dev-frontend-adf425
-  CLOUDFRONT_DIST_ID: d3hndtjvdpogc1.cloudfront.net
+  AWS_REGION: ${{ secrets.AWS_REGION }}
+  S3_BUCKET: ${{ secrets.S3_BUCKET_NAME }}
+  CLOUDFRONT_DIST_ID: ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}
   HOST_PORT: '80'
   CONTAINER_PORT: '3001'
 jobs:
@@ -144,7 +144,7 @@ jobs:
         aws s3 sync ./dist/ s3://${{ env.S3_BUCKET }} --delete --region ${{ env.AWS_REGION }}
     - name: Invalidate CloudFront cache
       run: |
-        aws cloudfront create-invalidation --distribution-id E7IEFWC4Y697O --paths '/*'
+        aws cloudfront create-invalidation --distribution-id ${{ env.CLOUDFRONT_DIST_ID }} --paths '/*'
     - name: Execute staging_health_check
       run: |
         for i in $(seq 1 10); do
@@ -196,7 +196,7 @@ jobs:
         aws s3 sync ./dist/ s3://${{ env.S3_BUCKET }} --delete --region ${{ env.AWS_REGION }}
     - name: Invalidate CloudFront cache
       run: |
-        aws cloudfront create-invalidation --distribution-id E7IEFWC4Y697O --paths '/*'
+        aws cloudfront create-invalidation --distribution-id ${{ env.CLOUDFRONT_DIST_ID }} --paths '/*'
     - name: Execute production_health_check
       run: |
         for i in $(seq 1 10); do
@@ -241,7 +241,7 @@ jobs:
       run: |
         echo "Rolling back to previous deployment"
         aws s3 sync s3://${{ env.S3_BUCKET }}/backup/ s3://${{ env.S3_BUCKET }} --delete --region ${{ env.AWS_REGION }} || true
-        aws cloudfront create-invalidation --distribution-id E7IEFWC4Y697O --paths '/*' || true
+        aws cloudfront create-invalidation --distribution-id ${{ env.CLOUDFRONT_DIST_ID }} --paths '/*' || true
   post-deploy:
     name: Post-deploy notification
     runs-on: ubuntu-latest
