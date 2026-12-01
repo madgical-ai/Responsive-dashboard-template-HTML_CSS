@@ -2,7 +2,7 @@
 # Static HTML/CSS/JS dashboard template served by nginx.
 # Single stage: there is no compile/build step, assets are served as-is.
 # Base image runs nginx as a non-root user (uid 101) out of the box.
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+FROM nginxinc/nginx-unprivileged:1.27.4-alpine
 
 LABEL org.opencontainers.image.title="Responsive Dashboard Template" \
       org.opencontainers.image.description="Static HTML/CSS/JS dashboard served by nginx (non-root)" \
@@ -12,9 +12,10 @@ LABEL org.opencontainers.image.title="Responsive Dashboard Template" \
 ENV NGINX_PORT=80 \
     NGINX_ENTRYPOINT_QUIET_LOGS=1
 
-# Drop a hardened server config (write it as root, then hand it back to nginx)
+# Upgrade all packages to pull in security fixes (run as root, then drop back)
 USER root
-RUN printf '%s\n' \
+RUN apk upgrade --no-cache \
+    && printf '%s\n' \
       'server {' \
       '    listen       80;' \
       '    listen       [::]:80;' \
