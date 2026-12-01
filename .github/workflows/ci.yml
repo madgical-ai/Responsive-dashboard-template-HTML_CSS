@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: ${{ github.repository_owner }}/${{ github.event.repository.name }}
   IMAGE_TAG: ${{ github.sha }}
   AWS_REGION: us-east-1
   S3_BUCKET: responsive-dashbo-dev-frontend-adf425
