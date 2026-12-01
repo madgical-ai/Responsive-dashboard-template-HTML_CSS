@@ -17,7 +17,7 @@ env:
   REGISTRY: ghcr.io
   IMAGE_TAG: ${{ github.sha }}
   AWS_REGION: us-east-1
-  HOST_PORT: '80'
+  HOST_PORT: '3001'
   CONTAINER_PORT: '80'
   HEALTHCHECK_PATH: /
 jobs:
@@ -44,7 +44,7 @@ jobs:
     - name: Build test image
       run: docker build -t test-image .
     - name: Execute unit_test
-      run: docker run --rm -d -p 80:80 --name test-app test-image && sleep 2 && (curl -f http://localhost:80 || exit 1)
+      run: docker run --rm -d -p 3001:80 --name test-app test-image && sleep 2 && (curl -f http://localhost:3001 || exit 1)
     - name: Execute integration_test
       run: echo 'Executing integration_test'
     - name: Execute coverage
@@ -155,11 +155,12 @@ jobs:
         set -euo pipefail
         IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
         IMAGE="${{ env.REGISTRY }}/${IMAGE_REPO}:${{ env.IMAGE_TAG }}"
-        HOST_PORT="${{ env.HOST_PORT || '80' }}"
+        HOST_PORT="${{ env.HOST_PORT || '3001' }}"
         CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
         app_name="${{ secrets.DEPLOYMENT_NAME }}"
+        REGISTRY="${{ env.REGISTRY }}"
 
         COMMANDS_JSON=$(jq -n \
           --arg img "$IMAGE" \
@@ -168,11 +169,12 @@ jobs:
           --arg host_port "$HOST_PORT" \
           --arg container_port "$CONTAINER_PORT" \
           --arg app_name "$app_name" \
+          --arg registry "$REGISTRY" \
           '{commands: [
             "set -e",
             "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; else echo \"No supported package manager found\"; exit 1; fi; fi; systemctl enable --now docker || service docker start",
             "for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done",
-            "echo " + ($token | @sh) + " | docker login " + ($env.REGISTRY | @sh) + " -u " + ($user | @sh) + " --password-stdin",
+            "echo " + ($token | @sh) + " | docker login " + ($registry | @sh) + " -u " + ($user | @sh) + " --password-stdin",
             "docker pull " + ($img | @sh),
             "docker rm -f " + ($app_name + "-new") + " 2>/dev/null || true",
             "docker run -d --name " + ($app_name + "-new") + " -p " + ($host_port | @sh) + ":" + ($container_port | @sh) + " " + ($img | @sh),
@@ -222,7 +224,7 @@ jobs:
       shell: bash
       run: |
         set -euo pipefail
-        HOST_PORT="${{ env.HOST_PORT || '80' }}"
+        HOST_PORT="${{ env.HOST_PORT || '3001' }}"
         CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
@@ -303,11 +305,12 @@ jobs:
         set -euo pipefail
         IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
         IMAGE="${{ env.REGISTRY }}/${IMAGE_REPO}:${{ env.IMAGE_TAG }}"
-        HOST_PORT="${{ env.HOST_PORT || '80' }}"
+        HOST_PORT="${{ env.HOST_PORT || '3001' }}"
         CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
         app_name="${{ secrets.DEPLOYMENT_NAME }}"
+        REGISTRY="${{ env.REGISTRY }}"
 
         COMMANDS_JSON=$(jq -n \
           --arg img "$IMAGE" \
@@ -316,11 +319,12 @@ jobs:
           --arg host_port "$HOST_PORT" \
           --arg container_port "$CONTAINER_PORT" \
           --arg app_name "$app_name" \
+          --arg registry "$REGISTRY" \
           '{commands: [
             "set -e",
             "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; else echo \"No supported package manager found\"; exit 1; fi; fi; systemctl enable --now docker || service docker start",
             "for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done",
-            "echo " + ($token | @sh) + " | docker login " + ($env.REGISTRY | @sh) + " -u " + ($user | @sh) + " --password-stdin",
+            "echo " + ($token | @sh) + " | docker login " + ($registry | @sh) + " -u " + ($user | @sh) + " --password-stdin",
             "docker pull " + ($img | @sh),
             "docker rm -f " + ($app_name + "-new") + " 2>/dev/null || true",
             "docker run -d --name " + ($app_name + "-new") + " -p " + ($host_port | @sh) + ":" + ($container_port | @sh) + " " + ($img | @sh),
@@ -370,7 +374,7 @@ jobs:
       shell: bash
       run: |
         set -euo pipefail
-        HOST_PORT="${{ env.HOST_PORT || '80' }}"
+        HOST_PORT="${{ env.HOST_PORT || '3001' }}"
         CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
@@ -451,11 +455,12 @@ jobs:
         PREV_SHA=$(git rev-parse HEAD~1)
         IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
         PREV_IMAGE="${{ env.REGISTRY }}/${IMAGE_REPO}:${PREV_SHA}"
-        HOST_PORT="${{ env.HOST_PORT || '80' }}"
+        HOST_PORT="${{ env.HOST_PORT || '3001' }}"
         CONTAINER_PORT="${{ env.CONTAINER_PORT || '80' }}"
         host_port="$HOST_PORT"
         container_port="$CONTAINER_PORT"
         app_name="${{ secrets.DEPLOYMENT_NAME }}"
+        REGISTRY="${{ env.REGISTRY }}"
 
         COMMANDS_JSON=$(jq -n \
           --arg img "$PREV_IMAGE" \
@@ -464,11 +469,12 @@ jobs:
           --arg host_port "$HOST_PORT" \
           --arg container_port "$CONTAINER_PORT" \
           --arg app_name "$app_name" \
+          --arg registry "$REGISTRY" \
           '{commands: [
             "set -e",
             "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; else echo \"No supported package manager found\"; exit 1; fi; fi; systemctl enable --now docker || service docker start",
             "for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done",
-            "echo " + ($token | @sh) + " | docker login " + ($env.REGISTRY | @sh) + " -u " + ($user | @sh) + " --password-stdin",
+            "echo " + ($token | @sh) + " | docker login " + ($registry | @sh) + " -u " + ($user | @sh) + " --password-stdin",
             "docker pull " + ($img | @sh),
             "docker stop " + ($app_name | @sh) + " 2>/dev/null || true && docker rm " + ($app_name | @sh) + " 2>/dev/null || true",
             "docker run -d --name " + ($app_name | @sh) + " --restart unless-stopped -p " + ($host_port | @sh) + ":" + ($container_port | @sh) + " " + ($img | @sh),
