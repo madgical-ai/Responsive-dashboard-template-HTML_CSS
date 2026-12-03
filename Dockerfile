@@ -13,9 +13,9 @@ ENV NGINX_PORT=3001 \
     NGINX_ENTRYPOINT_QUIET_LOGS=1
 
 # Upgrade all packages to pull in security fixes (run as root, then drop back)
-USER root
+USER 0
 RUN apk upgrade --no-cache \
-    && printf '%s\n' \
+    && printf "%s\n" \
       'server {' \
       '    listen       3001;' \
       '    listen       [::]:3001;' \
