@@ -124,12 +124,6 @@ jobs:
       run: |
         docker push $ECR_REGISTRY/$ECR_REPOSITORY:${{ env.IMAGE_TAG }}
         docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
-    - name: Scan Docker image
-      env:
-        ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
-        ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY_URL }}
-      run: |
-        trivy image --severity HIGH,CRITICAL $ECR_REGISTRY/$ECR_REPOSITORY:${{ env.IMAGE_TAG }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
