@@ -78,6 +78,43 @@ jobs:
       if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
       run: semgrep --config=auto .
+  generate-user-data:
+    name: Generate EC2 User-Data Script
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+    - test-security
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    steps:
+    - name: Generate EC2 user-data script
+      run: |
+        cat << 'EOF'
+        #!/bin/bash
+        # EC2 User-Data Script for ECS Cluster Registration
+        
+        # 1. Install Docker
+        yum update -y
+        yum install -y docker
+        
+        # 2. Start Docker
+        service docker start
+        usermod -a -G docker ec2-user
+        chkconfig docker on
+        
+        # 3. Configure the ECS cluster name
+        echo ECS_CLUSTER=${{ secrets.ECS_CLUSTER_NAME }} >> /etc/ecs/ecs.config
+        
+        # 4. Install and start the ECS agent
+        yum install -y ecs-init
+        start ecs
+        
+        # 5. Register the EC2 instance with the ECS cluster
+        # The ECS agent automatically registers the instance with the cluster
+        # specified in /etc/ecs/ecs.config on startup
+        echo 'ECS agent started - instance will auto-register with cluster: ${{ secrets.ECS_CLUSTER_NAME }}'
+        EOF
+        echo '---'
+        echo 'Copy the above script into your EC2 launch template user-data field.'
   build-push-image:
     name: Build & Push Docker Image
     runs-on: ubuntu-latest
