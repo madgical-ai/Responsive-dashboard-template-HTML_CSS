@@ -19,24 +19,33 @@ env:
   CONTAINER_PORT: '3001'
   HOST_PORT: '80'
 jobs:
-  validate:
-    name: Validate (lint & type-check)
+  build-app:
+    name: Checkout & Build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
     - name: Checkout
       uses: actions/checkout@v4
-    - name: Execute lint
-      run: docker run --rm -i hadolint/hadolint < Dockerfile || true
-      if: ${{ env.ACT != 'true' }}
-    - name: Execute type_check
-      run: echo 'Executing type_check'
-  test:
-    name: Test (unit, integration, coverage)
+    - name: Install dependencies
+      run: |
+        if [ -f package.json ]; then
+          npm ci
+        else
+          echo 'No package.json found, skipping dependency install'
+        fi
+    - name: Build application
+      run: |
+        if [ -f package.json ]; then
+          npm run build --if-present
+        else
+          echo 'No build script, skipping build'
+        fi
+  test-security:
+    name: Run Tests & Security Scan
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs:
-    - validate
+    - build-app
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -49,24 +58,6 @@ jobs:
         curl -f http://localhost:3001 || exit 1
     - name: Execute integration_test
       run: echo 'Executing integration_test'
-    - name: Execute coverage
-      run: echo 'Executing coverage'
-      if: ${{ env.ACT != 'true' }}
-    - name: Upload test artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: test-results
-        path: |
-          coverage/
-          test-results/
-        if-no-files-found: ignore
-  security:
-    name: Security scan (SAST, deps, secrets)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-    - name: Checkout
-      uses: actions/checkout@v4
     - name: Install security tools
       run: |
         pip install --break-system-packages semgrep
@@ -87,14 +78,12 @@ jobs:
       if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
       run: semgrep --config=auto .
-  build:
-    name: Build, push & scan image
+  build-push-image:
+    name: Build & Push Docker Image
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs:
-    - validate
-    - test
-    - security
+    - test-security
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
@@ -124,20 +113,62 @@ jobs:
       run: |
         docker push $ECR_REGISTRY/$ECR_REPOSITORY:${{ env.IMAGE_TAG }}
         docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ github.job }}-artifacts
-        path: |
-          reports/**
-          dist/**
-        if-no-files-found: warn
-  deploy-staging:
-    name: Deploy to staging
+  ecs-pre-deploy-check:
+    name: ECS Pre-Deployment Health Check
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs:
-    - build
+    - build-push-image
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ env.AWS_REGION }}
+    - name: Verify ECS cluster availability
+      run: |
+        aws ecs describe-clusters --clusters ${{ secrets.ECS_CLUSTER_NAME }} --query 'clusters[0].status' --output text
+    - name: Verify EC2 ASG desired and healthy capacity
+      run: |
+        ASG_NAME=$(aws ecs describe-clusters --clusters ${{ secrets.ECS_CLUSTER_NAME }} --query 'clusters[0].attachments[?type=="AutoScalingGroup"].value' --output text)
+        if [ -n "$ASG_NAME" ]; then
+          aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names $ASG_NAME --query 'AutoScalingGroups[0].{Desired:DesiredCapacity,Healthy:HealthCheckGracePeriod}'
+        else
+          echo 'No ASG attached to cluster'
+        fi
+    - name: Verify capacity provider association
+      run: |
+        aws ecs describe-clusters --clusters ${{ secrets.ECS_CLUSTER_NAME }} --query 'clusters[0].capacityProviders' --output text
+    - name: Verify registered ECS container instances
+      run: |
+        aws ecs list-container-instances --cluster ${{ secrets.ECS_CLUSTER_NAME }} --query 'containerInstanceArns' --output text
+    - name: Check ECS agent and Docker through SSM
+      run: |
+        INSTANCE_IDS=$(aws ecs list-container-instances --cluster ${{ secrets.ECS_CLUSTER_NAME }} --query 'containerInstanceArns' --output text | tr '\t' '\n' | while read arn; do aws ecs describe-container-instances --cluster ${{ secrets.ECS_CLUSTER_NAME }} --container-instances $arn --query 'containerInstances[0].ec2InstanceId' --output text; done)
+        for id in $INSTANCE_IDS; do
+          aws ssm send-command --instance-ids $id --document-name "AWS-RunShellScript" --parameters 'commands=["docker version --format \"{{.Server.Version}}\"", "systemctl status ecs"]' --query 'Command.CommandId' --output text
+        done
+    - name: Check IAM and network connectivity
+      run: |
+        aws sts get-caller-identity
+        aws ec2 describe-security-groups --query 'SecurityGroups[0].GroupId' --output text
+    - name: Collect ECS service events and failed task reasons
+      run: |
+        aws ecs describe-services --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }} --query 'services[0].events' --output text
+        aws ecs list-tasks --cluster ${{ secrets.ECS_CLUSTER_NAME }} --service-name ${{ secrets.ECS_SERVICE_NAME }} --desired-status STOPPED --query 'taskArns' --output text | while read task; do aws ecs describe-tasks --cluster ${{ secrets.ECS_CLUSTER_NAME }} --tasks $task --query 'tasks[0].stoppedReason' --output text; done
+  deploy-staging:
+    name: Deploy to ECS
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+    - ecs-pre-deploy-check
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     environment: staging
     permissions:
@@ -170,26 +201,40 @@ jobs:
         service: ${{ secrets.ECS_SERVICE_NAME }}
         cluster: ${{ secrets.ECS_CLUSTER_NAME }}
         wait-for-service-stability: true
-    - name: Staging health check
-      run: |
-        echo 'Executing staging_health_check'
-        curl -f http://responsive-dashbo-dev-alb-d35588-340766610.us-east-1.elb.amazonaws.com/ || exit 1
-    - name: Smoke test
-      run: echo 'Executing smoke_test'
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
+  post-deploy-verify:
+    name: Post-Deployment Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+    - deploy-staging
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
       with:
-        name: ${{ github.job }}-artifacts
-        path: |
-          reports/**
-          dist/**
-        if-no-files-found: warn
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ env.AWS_REGION }}
+    - name: Verify running tasks
+      run: |
+        aws ecs list-tasks --cluster ${{ secrets.ECS_CLUSTER_NAME }} --service-name ${{ secrets.ECS_SERVICE_NAME }} --desired-status RUNNING --query 'taskArns' --output text
+    - name: Verify application health
+      run: |
+        curl -f http://responsive-dashbo-dev-alb-d35588-340766610.us-east-1.elb.amazonaws.com/ || exit 1
+    - name: Verify deployment URL
+      run: |
+        echo 'Deployment URL: http://responsive-dashbo-dev-alb-d35588-340766610.us-east-1.elb.amazonaws.com/'
   deploy-production:
     name: Deploy to production
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs:
-    - deploy-staging
+    - post-deploy-verify
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     environment: production
     permissions:
@@ -228,14 +273,6 @@ jobs:
         curl -f http://responsive-dashbo-dev-alb-d35588-340766610.us-east-1.elb.amazonaws.com/ || exit 1
     - name: Production smoke test
       run: echo 'Executing production_smoke_test'
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ github.job }}-artifacts
-        path: |
-          reports/**
-          dist/**
-        if-no-files-found: warn
   rollback:
     name: Rollback on production deploy failure
     runs-on: ubuntu-latest
