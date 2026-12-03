@@ -1,157 +1,156 @@
 # CI/CD Pipeline Walkthrough
 
-This document explains the CI/CD pipeline for the static frontend application. The pipeline validates, tests, secures, builds, and deploys the application to AWS S3 + CloudFront.
+This document explains the CI/CD pipeline for developers, covering each job's purpose, how stages connect, and what's needed to run it.
 
 ## Prerequisites
 
-Before this pipeline can run successfully, the following must be in place:
-
-### Runtime & Tooling
-- **Node.js 20** (used in the build job)
-- **Docker** (used for linting, testing, and building)
-- **Python/pip** (for installing security tools: ruff, semgrep)
-- **AWS CLI** (for S3 sync and CloudFront operations)
+### Runtime & Tools
+- **GitHub Actions runner**: `ubuntu-latest`
+- **Docker**: Required for building and running containers
+- **AWS CLI**: Required for ECS operations (installed on runner)
+- **jq**: Required for JSON processing of task definitions
+- **Python/pip**: Required for installing security tools (Semgrep, Ruff)
+- **Trivy**: Container/FS vulnerability scanner
 
 ### Docker Image
 - **Base image**: `nginxinc/nginx-unprivileged:1.27.4-alpine`
 - **Exposed port**: `3001` (container port)
 - **Entrypoint**: `CMD ["nginx", "-g", "daemon off;"]`
-- **Environment variable**: `NGINX_PORT` (set inside container)
+- **Environment variable**: `NGINX_PORT`
 
 ### AWS Resources
-- **S3 bucket**: `responsive-dashbo-dev-frontend-adf425`
-- **CloudFront distribution ID**: `E7IEFWC4Y697O`
-- **AWS region**: `us-east-1`
-- **IAM role**: Must have permissions for S3 sync, CloudFront invalidation, and S3 backup/restore
+- **ECR Repository**: URL stored in `ECR_REPOSITORY_URL` secret
+- **ECS Cluster**: Name stored in `ECS_CLUSTER_NAME` secret
+- **ECS Service**: Name stored in `ECS_SERVICE_NAME` secret
+- **ECS Task Family**: Stored in `ECS_TASK_FAMILY` secret
+- **Container Name**: Stored in `CONTAINER_NAME` secret
+- **IAM Role**: ARN stored in `AWS_DEPLOY_ROLE_ARN` secret (must have ECR, ECS, and CloudWatch permissions)
 
-### GitHub Secrets
-- `AWS_DEPLOY_ROLE_ARN` — ARN of the IAM role to assume for AWS operations
+### GitHub Secrets Required
+- `AWS_DEPLOY_ROLE_ARN`
+- `ECR_REPOSITORY_URL`
+- `ECS_CLUSTER_NAME`
+- `ECS_SERVICE_NAME`
+- `ECS_TASK_FAMILY`
+- `CONTAINER_NAME`
 
 ### Environment Variables (set in workflow)
-- `REGISTRY`: `ghcr.io`
-- `IMAGE_NAME`: GitHub repository name
-- `IMAGE_TAG`: GitHub commit SHA
 - `AWS_REGION`: `us-east-1`
-- `S3_BUCKET`: `responsive-dashbo-dev-frontend-adf425`
-- `CLOUDFRONT_DIST_ID`: `E7IEFWC4Y697O`
-- `HOST_PORT`: `80`
+- `IMAGE_TAG`: Git commit SHA
 - `CONTAINER_PORT`: `3001`
+- `HOST_PORT`: `80`
 
-### System Packages (installed during pipeline)
-- `ruff` (Python linter)
-- `semgrep` (static analysis)
-- `trivy` (container/vulnerability scanner)
-- `trufflehog` (secret scanner)
+## Pipeline Overview
 
----
+The pipeline runs on pushes to `main`, pull requests targeting `main`, and manual triggers via `workflow_dispatch`. It uses concurrency control to cancel in-progress runs for the same branch.
 
-## Pipeline Stages
+## Job Details
 
 ### 1. Validate (lint & type-check)
-**Purpose**: Ensure code quality and Dockerfile correctness before proceeding.
-
-- Runs `hadolint` on the Dockerfile to catch Docker best-practice violations
-- Executes a placeholder type-check step
-- **Why**: Catches issues early, preventing wasted build/test cycles
+- **Purpose**: Ensure code quality before proceeding
+- **Steps**:
+  - Checkout repository
+  - Run Hadolint on Dockerfile (skipped in local `act` runs)
+  - Run type checking (placeholder)
+- **Why**: Catches Dockerfile issues and type errors early
 
 ### 2. Test (unit, integration, coverage)
-**Purpose**: Verify application functionality and collect test metrics.
-
-- Builds the Docker image from the Dockerfile
-- Runs the container on port 3001 and performs a basic HTTP health check
-- Executes placeholder integration tests and coverage collection
-- Uploads test artifacts (coverage/, test-results/) for later inspection
-- **Why**: Ensures the application works before deployment
+- **Depends on**: validate
+- **Purpose**: Verify application functionality
+- **Steps**:
+  - Build Docker image (`test-app`)
+  - Run container on port 3001
+  - Health check with `curl`
+  - Run integration tests (placeholder)
+  - Run coverage (placeholder, skipped in `act`)
+  - Upload test artifacts
+- **Why**: Ensures the container starts and responds correctly
 
 ### 3. Security (SAST, deps, secrets)
-**Purpose**: Identify security vulnerabilities in code, dependencies, and secrets.
+- **Purpose**: Scan for vulnerabilities and security issues
+- **Steps**:
+  - Install Semgrep and Ruff
+  - Run Trivy filesystem scan (HIGH/CRITICAL)
+  - Run Ruff secret scan (skipped in `act`)
+  - Run Semgrep SAST scan
+- **Why**: Identifies security issues before deployment
 
-- Installs security tools (ruff, semgrep)
-- Runs `trivy` to scan for HIGH/CRITICAL vulnerabilities in dependencies
-- Runs `trufflehog` to detect leaked secrets (only on verified secrets)
-- Runs `semgrep` with auto rules for static code analysis
-- **Why**: Prevents security issues from reaching production
-
-### 4. Build (static frontend)
-**Purpose**: Compile the frontend into static files for deployment.
-
-- **Depends on**: validate, test, security (all must pass)
-- **Only runs on**: push to main or manual workflow dispatch
-- Sets up Node.js 20
-- Installs dependencies using `npm ci`, `yarn install`, or `npm install` (based on lockfile)
-- Runs `npm run build` to generate static output
-- Verifies `dist/index.html` exists
-- Uploads the build as an artifact for deployment jobs
-- **Why**: Produces the deployable static site
+### 4. Build (build, push & scan image)
+- **Depends on**: validate, test, security
+- **Trigger**: Only on push to main or manual dispatch
+- **Purpose**: Create and publish Docker image
+- **Steps**:
+  - Configure AWS credentials via OIDC
+  - Login to ECR
+  - Build image with SHA tag and `latest` tag
+  - Push both tags to ECR
+  - Scan image with Trivy (HIGH/CRITICAL)
+  - Upload build artifacts
+- **Why**: Creates the deployable artifact
 
 ### 5. Deploy-Staging
-**Purpose**: Deploy the built frontend to the staging environment.
-
 - **Depends on**: build
+- **Trigger**: Only on push to main or manual dispatch
 - **Environment**: staging
-- Downloads the build artifact
-- Assumes AWS IAM role for credentials
-- Syncs `dist/` to S3 bucket (with `--delete` to remove stale files)
-- Invalidates CloudFront cache
-- Performs health check (10 retries, 5s apart) against the CloudFront URL
-- Runs smoke test to verify HTML content is served
-- **Why**: Validates deployment in a staging environment before production
+- **Purpose**: Deploy to staging environment
+- **Steps**:
+  - Configure AWS credentials
+  - Login to ECR
+  - Download current task definition
+  - Render new task definition with new image
+  - Deploy to ECS service
+  - Run health check against ALB URL
+  - Run smoke tests (placeholder)
+  - Upload artifacts
+- **Why**: Validates deployment in a safe environment
 
 ### 6. Deploy-Production
-**Purpose**: Deploy the built frontend to the production environment.
-
-- **Depends on**: deploy-staging (must succeed)
+- **Depends on**: deploy-staging
+- **Trigger**: Only on push to main or manual dispatch
 - **Environment**: production
-- Same steps as staging deployment (S3 sync, CloudFront invalidation, health check, smoke test)
-- **Why**: Makes the application available to end users
+- **Purpose**: Deploy to production
+- **Steps**: Same as staging deployment
+- **Why**: Releases to production after staging validation
 
 ### 7. Rollback
-**Purpose**: Automatically revert to a previous deployment if production fails.
-
 - **Depends on**: deploy-production
-- **Runs when**: deploy-production fails (`if: failure()`)
-- Syncs from `s3://bucket/backup/` back to the main bucket
-- Invalidates CloudFront cache
-- **Why**: Provides automatic recovery from failed deployments
+- **Trigger**: Only on failure of production deployment
+- **Purpose**: Automatically revert to previous task definition
+- **Steps**:
+  - Get previous task definition from ECS service
+  - Update service to use previous task definition
+  - Wait for service stability
+- **Why**: Ensures quick recovery from failed deployments
 
 ### 8. Post-Deploy
-**Purpose**: Send notifications or perform post-deployment tasks.
-
 - **Depends on**: deploy-production
-- **Runs always** (even if deployment fails)
-- Currently just logs a message (placeholder for notification integration)
-- **Why**: Ensures teams are notified of deployment outcomes
+- **Trigger**: Always runs after production deployment
+- **Purpose**: Send notifications (placeholder)
+- **Why**: Provides deployment status feedback
 
----
-
-## How Stages Connect
+## Stage Connections
 
 ```
-Validate → Test → Security → Build → Deploy-Staging → Deploy-Production → Post-Deploy
-                                    ↓                        ↓
-                              (on failure)            (on failure)
-                                    ↓                        ↓
-                                 Rollback               Rollback
+validate → test → security → build → deploy-staging → deploy-production → post-deploy
+                                    ↓ (on failure)          ↓ (on failure)
+                                  rollback              rollback
 ```
-
-- **Validate, Test, Security** run in parallel (no dependencies between them)
-- **Build** waits for all three to pass
-- **Deploy-Staging** waits for Build
-- **Deploy-Production** waits for Deploy-Staging
-- **Rollback** triggers if Deploy-Production fails
-- **Post-Deploy** always runs after Deploy-Production
 
 ## Important Notes
 
-- The pipeline only deploys on **push to main** or **manual workflow dispatch** (not on PRs)
-- PRs trigger validate, test, and security jobs only
-- Concurrency is limited to one run per branch/ref (new runs cancel in-progress ones)
-- The same S3 bucket and CloudFront distribution are used for both staging and production — ensure this is intentional
+- **Placeholder steps**: Several steps (type_check, integration_test, coverage, smoke tests) are placeholders and need real implementations
+- **Hardcoded URL**: Health checks use a hardcoded ALB URL that may need updating
+- **Local testing**: Use `act` to test locally; some steps are skipped when `ACT=true`
+- **Security scans**: Review Trivy and Semgrep results carefully for false positives
+- **Rollback scope**: Only triggers on production failure, not staging
 
 ### Required GitHub Secrets
 
 Auto-provisioned by this pipeline:
 - [x] `AWS_DEPLOY_ROLE_ARN`
 - [x] `AWS_REGION`
-- [x] `CLOUDFRONT_DISTRIBUTION_ID`
-- [x] `S3_BUCKET_NAME`
+- [x] `CONTAINER_NAME`
+- [x] `ECR_REPOSITORY_URL`
+- [x] `ECS_CLUSTER_NAME`
+- [x] `ECS_SERVICE_NAME`
+- [x] `ECS_TASK_FAMILY`
