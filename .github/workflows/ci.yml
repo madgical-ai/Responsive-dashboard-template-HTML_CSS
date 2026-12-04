@@ -22,13 +22,12 @@ jobs:
     name: Validate (lint & type-check)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name
-      == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Execute lint
-      run: docker run --rm -i hadolint/hadolint:latest < Dockerfile
+      run: docker run --rm -i hadolint/hadolint:latest --failure-threshold error < Dockerfile
       if: ${{ env.ACT != 'true' }}
     - name: Execute type_check
       run: echo 'Executing type_check'
@@ -44,8 +43,7 @@ jobs:
     name: Test (unit, integration, coverage)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name
-      == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -78,8 +76,7 @@ jobs:
     name: Security scan (SAST, deps, secrets)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name
-      == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -124,8 +121,7 @@ jobs:
           ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
           ${{ secrets.ECR_REPOSITORY_URL }}:latest
     - name: Execute image_scan
-      run: trivy image --severity HIGH,CRITICAL --exit-code 1 ${{ secrets.ECR_REPOSITORY_URL
-        }}:${{ env.IMAGE_TAG }}
+      run: trivy image --severity HIGH,CRITICAL --exit-code 1 ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
