@@ -69,12 +69,12 @@ jobs:
       uses: actions/checkout@v4
     - name: Install security tools
       run: |
-        pip install --break-system-packages semgrep trufflehog
+        pip install --break-system-packages semgrep
         curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
     - name: Execute dependency_scan
       run: trivy fs --severity HIGH,CRITICAL --exit-code 1 .
     - name: Execute secret_scan
-      run: trufflehog git file://. --since-commit HEAD --only-verified --fail
+      run: trufflehog --repo_path . --only-verified --fail
       if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
       run: semgrep --config=auto .
