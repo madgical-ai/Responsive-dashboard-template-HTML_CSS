@@ -46,8 +46,13 @@ jobs:
     - name: Execute unit_test
       run: |
         docker run --rm -d -p 3001:3001 --name test-app test-app-image
-        sleep 2
-        (curl -f http://localhost:3001 || exit 1)
+        for i in $(seq 1 30); do
+          if curl -f http://localhost:3001; then
+            break
+          fi
+          sleep 2
+        done
+        curl -f http://localhost:3001 || exit 1
         docker stop test-app
     - name: Execute integration_test
       run: echo 'Executing integration_test'
@@ -250,7 +255,4 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
     - name: Post deployment status
-      run: "if [ \"${{ needs.deploy-production.result }}\" == \"success\" ]; then\n\
-        \  echo \"\u2705 Production deployment completed successfully\"\nelse\n  echo\
-        \ \"\u274C Production deployment failed\"\n  echo \"Rollback has been triggered\"\
-        \nfi"
+      run: "if [ \"${{ needs.deploy-production.result }}\" == \"success\" ]; then\n\  echo \"✅ Production deployment completed successfully\"\nelse\n  echo \"❌ Production deployment failed\"\n  echo \"Rollback has been triggered\"\nfi"
