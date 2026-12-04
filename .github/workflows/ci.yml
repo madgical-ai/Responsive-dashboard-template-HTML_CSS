@@ -71,6 +71,7 @@ jobs:
       run: |
         pip install --break-system-packages semgrep
         curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+        curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /usr/local/bin
     - name: Execute dependency_scan
       run: trivy fs --severity HIGH,CRITICAL --exit-code 1 .
     - name: Execute secret_scan
@@ -213,7 +214,7 @@ jobs:
     timeout-minutes: 30
     needs:
     - deploy-production
-    if: failure()
+    if: failure() && needs.deploy-production.result == 'failure'
     permissions:
       contents: read
       id-token: write
