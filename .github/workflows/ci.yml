@@ -16,7 +16,7 @@ permissions:
 env:
   AWS_REGION: us-east-1
   IMAGE_TAG: ${{ github.sha }}
-  CONTAINER_PORT: '3001'
+  CONTAINER_PORT: '80'
   HOST_PORT: '80'
 jobs:
   validate:
@@ -45,14 +45,14 @@ jobs:
       run: docker build -t test-app-image .
     - name: Execute unit_test
       run: |
-        docker run --rm -d -p 3001:3001 --name test-app test-app-image
+        docker run --rm -d -p 80:80 --name test-app test-app-image
         for i in $(seq 1 30); do
-          if curl -f http://localhost:3001; then
+          if curl -f http://localhost:80; then
             break
           fi
           sleep 2
         done
-        curl -f http://localhost:3001 || exit 1
+        curl -f http://localhost:80 || exit 1
         docker stop test-app
     - name: Execute integration_test
       run: echo 'Executing integration_test'
