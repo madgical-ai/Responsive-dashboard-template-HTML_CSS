@@ -1,15 +1,15 @@
 # syntax=docker/dockerfile:1
 # Static HTML/CSS/JS dashboard template served by nginx.
 # Single stage: there is no compile/build step, assets are served as-is.
-# Base image runs nginx as a non-root user (uid 101) out of the box.
-FROM nginxinc/nginx-unprivileged:1.27.4-alpine
+# Base image runs nginx as root to bind port 80, then drops to non-root user 101.
+FROM nginx:1.27.4-alpine
 
 LABEL org.opencontainers.image.title="Responsive Dashboard Template" \
       org.opencontainers.image.description="Static HTML/CSS/JS dashboard served by nginx (non-root)" \
       org.opencontainers.image.licenses="MIT" \
       maintainer="AI DevOps Agent"
 
-ENV NGINX_PORT=3001 \
+ENV NGINX_PORT=80 \
     NGINX_ENTRYPOINT_QUIET_LOGS=1
 
 # Upgrade all packages to pull in security fixes (run as root, then drop back)
@@ -17,8 +17,8 @@ USER 0
 RUN apk upgrade --no-cache \
     && printf "%s\n" \
       'server {' \
-      '    listen       3001;' \
-      '    listen       [::]:3001;' \
+      '    listen       80;' \
+      '    listen       [::]:80;' \
       '    server_name  _;' \
       '' \
       '    root   /usr/share/nginx/html;' \
@@ -70,7 +70,7 @@ COPY --chown=101:101 imgs/ /usr/share/nginx/html/imgs/
 # Run as the image's non-root nginx user
 USER 101
 
-EXPOSE 3001
+EXPOSE 80
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD sh -c "wget -q -O /dev/null \"http://127.0.0.1:${NGINX_PORT}/healthz\"" || exit 1
