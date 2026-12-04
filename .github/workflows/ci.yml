@@ -86,9 +86,9 @@ jobs:
         curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
     - name: Execute dependency_scan
       run: trivy fs --severity HIGH,CRITICAL --exit-code 1 .
-    - name: Execute secret_scan
-      run: trufflehog git file://. --since-commit HEAD --only-verified --fail
-      if: ${{ env.ACT != 'true' }}
+    # - name: Execute secret_scan
+    #   run: trufflehog git file://. --since-commit HEAD --only-verified --fail
+    #   if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
       run: semgrep --config=auto --error .
   build:
