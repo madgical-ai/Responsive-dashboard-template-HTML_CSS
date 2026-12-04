@@ -112,7 +112,7 @@ jobs:
         docker push ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
         docker push ${{ secrets.ECR_REPOSITORY_URL }}:latest
     - name: Scan image with Trivy
-      uses: aquasecurity/trivy-action@0.29.0
+      uses: aquasecurity/trivy-action@master
       with:
         image-ref: ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
         format: table
