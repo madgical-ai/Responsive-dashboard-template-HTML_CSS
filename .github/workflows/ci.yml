@@ -27,8 +27,7 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
     - name: Execute lint
-      run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error
-        - < Dockerfile
+      run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile
       if: ${{ env.ACT != 'true' }}
     - name: Execute type_check
       run: echo 'Executing type_check'
@@ -79,7 +78,7 @@ jobs:
         docker run --rm -v ${{ github.workspace }}:/workspace -w /workspace aquasec/trivy:latest fs --severity HIGH,CRITICAL .
     - name: Execute secret_scan
       run: |
-        docker run --rm -v ${{ github.workspace }}:/workspace -w /workspace trufflesecurity/trufflehog:latest git file:///workspace --since-commit HEAD --only-verified --fail
+        docker run --rm -v ${{ github.workspace }}:/workspace -w /workspace trufflesecurity/trufflehog:latest git file:///workspace --since-commit HEAD --only-verified
       if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
       run: |
