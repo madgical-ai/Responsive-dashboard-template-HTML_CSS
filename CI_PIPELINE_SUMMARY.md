@@ -1,131 +1,114 @@
 # CI/CD Pipeline Walkthrough
 
-This document explains the CI/CD pipeline for developers working on this project. The pipeline runs on every push to `main` and on pull requests targeting `main`.
+This document explains the CI/CD pipeline defined in `.github/workflows/ci.yml`. It runs on pushes to `main`, pull requests targeting `main`, and manual `workflow_dispatch` triggers.
 
 ## Prerequisites
 
-### Runtime & Tooling
-- **GitHub Actions runner**: `ubuntu-24.04`
-- **Docker**: Required for building and running containers
-- **AWS CLI**: Required for ECS deployment commands
-- **jq**: Required for JSON processing of task definitions
+Before this pipeline can run successfully, the following must be in place:
 
-### Docker Image
-- **Base image**: `nginxinc/nginx-unprivileged:1.27.4-alpine`
-- **Exposed port**: `3001`
-- **Entrypoint**: `CMD ["nginx", "-g", "daemon off;"]`
-- **Environment variable**: `NGINX_PORT` (set at runtime)
-
-### Required Secrets
-- `ECR_REPOSITORY_URL`: Amazon ECR repository URL
-- `AWS_DEPLOY_ROLE_ARN`: IAM role ARN for AWS credentials
-- `ECS_TASK_FAMILY`: ECS task definition family name
-- `ECS_SERVICE_NAME`: ECS service name
-- `ECS_CLUSTER_NAME`: ECS cluster name
-- `CONTAINER_NAME`: Container name in the task definition
-
-### Environment Variables
-- `AWS_REGION`: Set to `us-east-1`
-- `IMAGE_TAG`: Set to the GitHub SHA
-- `IMAGE_NAME`: Full ECR image name with tag
-- `CONTAINER_PORT`: Set to `3001`
-- `HOST_PORT`: Set to `80`
+- **Runtime**: Docker (for building and running containers) and `docker compose` (if used locally).
+- **Base Image**: `nginxinc/nginx-unprivileged:1.27.4-alpine` (pulled from Docker Hub).
+- **Exposed Port**: The container listens on port `3001` (used for health checks).
+- **Environment Variables**: `NGINX_PORT` (set in the container, default likely 3001).
+- **System Packages**: None required beyond the base image; the pipeline installs security tools (semgrep, trufflehog, trivy) on the runner.
+- **Secrets** (must be configured in GitHub repository secrets):
+  - `AWS_DEPLOY_ROLE_ARN` – IAM role ARN for AWS credentials.
+  - `ECR_REPOSITORY_URL` – ECR repository URL (e.g., `123456789012.dkr.ecr.us-east-1.amazonaws.com/myapp`).
+  - `ECS_TASK_FAMILY` – ECS task definition family name.
+  - `ECS_SERVICE_NAME` – ECS service name.
+  - `ECS_CLUSTER_NAME` – ECS cluster name.
+  - `CONTAINER_NAME` – Container name in the task definition.
+- **AWS Region**: `us-east-1` (set as env var `AWS_REGION`).
+- **Build Args**: None defined in the Dockerfile context.
 
 ## Pipeline Stages
 
 ### 1. Validate (lint & type-check)
-**Runs**: On every push/PR
-**Depends on**: Nothing
-
-This job ensures code quality before proceeding:
-- **Hadolint**: Lints the Dockerfile for best practices
-- **Type check**: Validates TypeScript types (placeholder implementation)
-- **Artifacts**: Uploads reports and dist files for later inspection
+- **Runs on**: push, PR, manual.
+- **Purpose**: Ensure code quality and Dockerfile best practices.
+- **Steps**:
+  - Checkout code.
+  - Run Hadolint on the Dockerfile (skipped if `ACT` env var is set, e.g., local testing).
+  - Placeholder for type checking (currently just echoes).
+  - Uploads artifacts (reports, dist) for later inspection.
 
 ### 2. Test (unit, integration, coverage)
-**Runs**: On every push/PR
-**Depends on**: `validate`
+- **Runs on**: push, PR, manual.
+- **Purpose**: Verify the application works as expected.
+- **Steps**:
+  - Checkout code.
+  - Build the Docker image.
+  - Run the container and wait for it to respond on port 3001 (up to 60 seconds).
+  - Placeholder for integration tests and coverage (echo only).
+  - Uploads artifacts.
 
-This job validates application functionality:
-- **Build test image**: Builds the Docker image from the Dockerfile
-- **Unit test**: Runs unit tests inside the container (starts container on port 3001)
-- **Integration test**: Runs integration tests (placeholder)
-- **Coverage**: Collects test coverage metrics
-- **Cleanup**: Stops the test container
+### 3. Security scan (SAST, deps, secrets)
+- **Runs on**: push, PR, manual.
+- **Purpose**: Identify vulnerabilities and secrets.
+- **Steps**:
+  - Install security tools (semgrep, trufflehog, trivy).
+  - Run Trivy filesystem scan for HIGH/CRITICAL vulnerabilities (fails if found).
+  - Run TruffleHog for verified secrets (skipped if `ACT` is set).
+  - Run Semgrep with auto config (fails on errors).
 
-### 3. Security (SAST, deps, secrets)
-**Runs**: On every push/PR
-**Depends on**: Nothing (runs in parallel with validate/test)
-
-This job performs multiple security scans:
-- **Trivy**: Scans filesystem for HIGH/CRITICAL vulnerabilities in dependencies
-- **TruffleHog**: Scans git history for verified secrets
-- **Semgrep**: Runs static analysis for code vulnerabilities
-
-### 4. Build (build, push & scan image)
-**Runs**: Only on push to `main` or manual dispatch
-**Depends on**: `validate`, `test`, `security`
-
-This job creates and publishes the production image:
-- **AWS auth**: Configures AWS credentials via IAM role
-- **ECR login**: Authenticates with Amazon ECR
-- **Build**: Builds the Docker image with SHA and `latest` tags
-- **Image scan**: Scans the built image for HIGH/CRITICAL vulnerabilities
-- **Push**: Pushes both tags to ECR
+### 4. Build, push & scan image
+- **Runs on**: push, manual (not on PRs).
+- **Depends on**: validate, test, security.
+- **Purpose**: Build and push the Docker image to ECR, then scan it.
+- **Steps**:
+  - Configure AWS credentials using OIDC.
+  - Log in to ECR.
+  - Build and push image with tags: commit SHA and `latest`.
+  - Run Trivy image scan for HIGH/CRITICAL (fails if found).
+  - Uploads artifacts.
 
 ### 5. Deploy to staging
-**Runs**: Only on push to `main` or manual dispatch
-**Depends on**: `build`
-**Environment**: `staging`
-
-This job deploys to the staging environment:
-- **AWS auth**: Configures AWS credentials
-- **Task definition**: Downloads current task definition and renders with new image
-- **Deploy**: Updates the ECS service with the new task definition
-- **Health check**: Verifies the staging deployment is healthy
-- **Smoke test**: Runs basic smoke tests against staging
+- **Runs on**: push, manual.
+- **Depends on**: build.
+- **Environment**: `staging` (requires approval if configured).
+- **Purpose**: Deploy the image to the staging ECS service.
+- **Steps**:
+  - Configure AWS credentials and log in to ECR.
+  - Download the current task definition, render it with the new image, and deploy to ECS.
+  - Wait for service stability.
+  - Run a smoke test against the staging ALB URL.
 
 ### 6. Deploy to production
-**Runs**: Only on push to `main` or manual dispatch
-**Depends on**: `deploy-staging`
-**Environment**: `production`
+- **Runs on**: push, manual.
+- **Depends on**: deploy-staging.
+- **Environment**: `production` (requires approval if configured).
+- **Purpose**: Deploy the image to the production ECS service.
+- **Steps**: Similar to staging: render task definition, deploy, wait for stability, and run smoke test.
 
-This job deploys to production using the same process as staging:
-- Downloads and renders task definition
-- Deploys to ECS production service
-- Runs health checks and smoke tests
-
-### 7. Rollback (on production deploy failure)
-**Runs**: Only if `deploy-production` fails
-**Depends on**: `deploy-production`
-
-This job attempts to recover from failed production deployments:
-- **Force new deployment**: Triggers ECS to restart the service with the current task definition
-- **Note**: This doesn't roll back to a previous image version; it only restarts the service
+### 7. Rollback on production deploy failure
+- **Runs on**: only if `deploy-production` fails.
+- **Purpose**: Automatically roll back the production service to the previous task definition.
+- **Steps**:
+  - Get the previous task definition from the service.
+  - Update the service to use that task definition and force a new deployment.
+  - Wait for service stability.
 
 ### 8. Post-deploy notification
-**Runs**: Always after `deploy-production` (success or failure)
-**Depends on**: `deploy-production`
+- **Runs on**: always after `deploy-production` (success or failure).
+- **Purpose**: Placeholder for sending notifications (e.g., Slack, email).
+- **Steps**: Echoes a message.
 
-This job handles post-deployment notifications (placeholder implementation).
+## How Stages Connect
 
-## Pipeline Flow Diagram
+The pipeline is sequential: validation and testing run in parallel, then security scanning. Only after all three pass does the build job run. The build job pushes the image, and then deployment proceeds to staging, then production. If production deployment fails, the rollback job runs automatically. Finally, the post-deploy job runs regardless of outcome.
 
-```
-[Push/PR] → [Validate] → [Test] → [Build] → [Deploy-Staging] → [Deploy-Production] → [Post-Deploy]
-                ↓           ↑
-           [Security] ─────┘
+## Notes
+- **Concurrency**: The workflow cancels in-progress runs for the same branch/ref to avoid overlapping deployments.
+- **Permissions**: The workflow requests `id-token: write` for OIDC authentication and `contents: read`.
+- **Artifacts**: Each job uploads `reports/**` and `dist/**` if they exist (warns if not).
+- **Placeholder Steps**: Several steps are placeholders (type_check, integration_test, coverage, post_deploy) and should be implemented with real commands.
+- **Smoke Test URL**: The ALB URL is hardcoded; ensure it matches the environment.
 
-On Production Failure: → [Rollback]
-```
+## Local Development
 
-## Key Notes
+To run parts of the pipeline locally, set the `ACT` environment variable to `true` to skip steps that require external services (e.g., Hadolint, TruffleHog). Use `act` to simulate GitHub Actions locally.
 
-- **Concurrency**: Only one pipeline runs per branch/ref at a time; newer runs cancel in-progress ones
-- **Permissions**: The pipeline uses OIDC with `id-token: write` for AWS authentication
-- **Artifacts**: Each job uploads reports and dist files for debugging
-- **Conditional steps**: Some steps (Hadolint, TruffleHog, coverage) are skipped when running locally with `ACT`
-- **Deployment trigger**: Deployments only happen on pushes to `main`, not on PRs
+For more details, see the workflow file `.github/workflows/ci.yml`.
 
 ### Required GitHub Secrets
 
