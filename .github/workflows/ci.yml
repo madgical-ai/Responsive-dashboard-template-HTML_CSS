@@ -75,7 +75,7 @@ jobs:
     - name: Execute dependency_scan
       run: trivy fs --severity HIGH,CRITICAL --exit-code 1 .
     - name: Execute secret_scan
-      run: trufflehog --repo_path . --only-verified --fail
+      run: trufflehog --repo-path . --only-verified --fail --no-update
       if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
       run: semgrep --config=auto .
