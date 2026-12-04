@@ -212,7 +212,7 @@ jobs:
     timeout-minutes: 30
     needs:
     - deploy-production
-    if: ${{ failure() }}
+    if: failure()
     permissions:
       contents: read
       id-token: write
@@ -248,7 +248,7 @@ jobs:
     timeout-minutes: 30
     needs:
     - deploy-production
-    if: ${{ always() }}
+    if: always()
     steps:
     - name: Post-deploy status
       run: |-
