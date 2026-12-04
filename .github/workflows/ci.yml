@@ -1,4 +1,4 @@
-name: CI Pipeline
+name: CI/CD Pipeline
 on:
   push:
     branches:
@@ -6,7 +6,7 @@ on:
   pull_request:
     branches:
     - main
-  workflow_dispatch:
+  workflow_dispatch: null
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -14,21 +14,21 @@ permissions:
   contents: read
   id-token: write
 env:
+  IMAGE_NAME: responsive-dashbo-dev-ecr-0df1b7
   AWS_REGION: us-east-1
   IMAGE_TAG: ${{ github.sha }}
-  IMAGE_NAME: ${{ secrets.ECR_REPOSITORY_URL }}:${{ github.sha }}
-  CONTAINER_PORT: '3001'
-  HOST_PORT: '80'
 jobs:
   validate:
     name: Validate (lint & type-check)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name
+      == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Execute lint
-      run: docker run --rm -i hadolint/hadolint:latest-alpine < Dockerfile || true
+      run: docker run --rm -i hadolint/hadolint:latest < Dockerfile
       if: ${{ env.ACT != 'true' }}
     - name: Execute type_check
       run: echo 'Executing type_check'
@@ -42,25 +42,30 @@ jobs:
         if-no-files-found: warn
   test:
     name: Test (unit, integration, coverage)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs:
-    - validate
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name
+      == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Build test image
       run: docker build -t ${{ env.IMAGE_NAME }} .
     - name: Execute unit_test
-      run: docker run --rm -d -p 3001:3001 --name test-app ${{ env.IMAGE_NAME }} &&
-        sleep 2 && (curl -f http://localhost:3001 || exit 1)
+      run: |
+        docker run --rm -d -p 3001:3001 --name test-app ${{ env.IMAGE_NAME }}
+        for i in $(seq 1 30); do
+          if curl -f http://localhost:3001; then
+            exit 0
+          fi
+          sleep 2
+        done
+        exit 1
     - name: Execute integration_test
       run: echo 'Executing integration_test'
     - name: Execute coverage
       run: echo 'Executing coverage'
       if: ${{ env.ACT != 'true' }}
-    - name: Stop test container
-      run: docker stop test-app || true
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -71,40 +76,33 @@ jobs:
         if-no-files-found: warn
   security:
     name: Security scan (SAST, deps, secrets)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name
+      == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
-    - name: Install Trivy
+    - name: Install security tools
       run: |
+        pip install --break-system-packages semgrep trufflehog
         curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
-    - name: Install TruffleHog
-      run: |
-        curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /usr/local/bin
-      if: ${{ env.ACT != 'true' }}
-    - name: Install Semgrep
-      run: |
-        pip install --break-system-packages semgrep
     - name: Execute dependency_scan
-      run: trivy fs --severity HIGH,CRITICAL .
+      run: trivy fs --severity HIGH,CRITICAL --exit-code 1 .
     - name: Execute secret_scan
       run: trufflehog git file://. --since-commit HEAD --only-verified --fail
       if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
-      run: semgrep --config=auto .
+      run: semgrep --config=auto --error .
   build:
     name: Build, push & scan image
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     needs:
     - validate
     - test
     - security
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
-      id-token: write
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -115,13 +113,19 @@ jobs:
         aws-region: ${{ env.AWS_REGION }}
     - name: Login to Amazon ECR
       uses: aws-actions/amazon-ecr-login@v2
-    - name: Build Docker image
-      run: docker build -t ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
-        -t ${{ secrets.ECR_REPOSITORY_URL }}:latest .
-    - name: Push Docker image
-      run: |
-        docker push ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
-        docker push ${{ secrets.ECR_REPOSITORY_URL }}:latest
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    - name: Build and push Docker image
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        push: true
+        tags: |
+          ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
+          ${{ secrets.ECR_REPOSITORY_URL }}:latest
+    - name: Execute image_scan
+      run: trivy image --severity HIGH,CRITICAL --exit-code 1 ${{ secrets.ECR_REPOSITORY_URL
+        }}:${{ env.IMAGE_TAG }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -130,17 +134,17 @@ jobs:
           reports/**
           dist/**
         if-no-files-found: warn
+    permissions:
+      packages: write
+      contents: read
   deploy-staging:
     name: Deploy to staging
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     needs:
     - build
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     environment: staging
-    permissions:
-      contents: read
-      id-token: write
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -161,7 +165,7 @@ jobs:
         task-definition: task-definition.json
         container-name: ${{ secrets.CONTAINER_NAME }}
         image: ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
-    - name: Deploy to Amazon ECS
+    - name: Deploy to ECS
       uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
         task-definition: ${{ steps.render-task-def.outputs.task-definition }}
@@ -169,9 +173,11 @@ jobs:
         cluster: ${{ secrets.ECS_CLUSTER_NAME }}
         wait-for-service-stability: true
     - name: Execute staging_health_check
-      run: echo 'Executing staging_health_check'
+      run: |
+        aws ecs wait services-stable --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }}
     - name: Execute smoke_test
-      run: echo 'Executing smoke_test'
+      run: |
+        curl -f --retry 5 --retry-delay 5 --retry-all-errors http://responsive-dashbo-dev-alb-0df1b7-306448836.us-east-1.elb.amazonaws.com/
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -182,15 +188,12 @@ jobs:
         if-no-files-found: warn
   deploy-production:
     name: Deploy to production
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     needs:
     - deploy-staging
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     environment: production
-    permissions:
-      contents: read
-      id-token: write
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -211,7 +214,7 @@ jobs:
         task-definition: task-definition.json
         container-name: ${{ secrets.CONTAINER_NAME }}
         image: ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
-    - name: Deploy to Amazon ECS
+    - name: Deploy to ECS
       uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
         task-definition: ${{ steps.render-task-def.outputs.task-definition }}
@@ -219,9 +222,11 @@ jobs:
         cluster: ${{ secrets.ECS_CLUSTER_NAME }}
         wait-for-service-stability: true
     - name: Execute production_health_check
-      run: echo 'Executing production_health_check'
+      run: |
+        aws ecs wait services-stable --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }}
     - name: Execute production_smoke_test
-      run: echo 'Executing production_smoke_test'
+      run: |
+        curl -f --retry 5 --retry-delay 5 --retry-all-errors http://responsive-dashbo-dev-alb-0df1b7-306448836.us-east-1.elb.amazonaws.com/
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -232,14 +237,11 @@ jobs:
         if-no-files-found: warn
   rollback:
     name: Rollback on production deploy failure
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     needs:
     - deploy-production
     if: failure()
-    permissions:
-      contents: read
-      id-token: write
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -250,15 +252,20 @@ jobs:
         aws-region: ${{ env.AWS_REGION }}
     - name: Login to Amazon ECR
       uses: aws-actions/amazon-ecr-login@v2
+    - name: Get previous task definition
+      run: |
+        PREVIOUS_REVISION=$(aws ecs describe-services --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }} --query 'services[0].deployments[?status==`PRIMARY`].taskDefinition' --output text)
+        echo "Previous task definition: $PREVIOUS_REVISION"
+        aws ecs update-service --cluster ${{ secrets.ECS_CLUSTER_NAME }} --service ${{ secrets.ECS_SERVICE_NAME }} --task-definition $PREVIOUS_REVISION --force-new-deployment
+    - name: Wait for service stability
+      run: |
+        aws ecs wait services-stable --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }}
     - name: Execute rollback
       run: |
-        aws ecs update-service \
-          --cluster ${{ secrets.ECS_CLUSTER_NAME }} \
-          --service ${{ secrets.ECS_SERVICE_NAME }} \
-          --force-new-deployment
+        aws ecs update-service --cluster ${{ secrets.ECS_CLUSTER_NAME }} --service ${{ secrets.ECS_SERVICE_NAME }} --force-new-deployment
   post-deploy:
     name: Post-deploy notification
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     needs:
     - deploy-production
