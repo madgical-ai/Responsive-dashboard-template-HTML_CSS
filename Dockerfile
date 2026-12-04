@@ -67,8 +67,8 @@ COPY --chown=101:101 css/ /usr/share/nginx/html/css/
 COPY --chown=101:101 webfonts/ /usr/share/nginx/html/webfonts/
 COPY --chown=101:101 imgs/ /usr/share/nginx/html/imgs/
 
-# Run as the image's non-root nginx user
-USER 101
+# Run as root to ensure nginx can bind to port 80
+USER 0
 
 EXPOSE 80
 
