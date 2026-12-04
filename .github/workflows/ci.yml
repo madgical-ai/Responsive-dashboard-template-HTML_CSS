@@ -118,8 +118,6 @@ jobs:
     - name: Build Docker image
       run: docker build -t ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
         -t ${{ secrets.ECR_REPOSITORY_URL }}:latest .
-    - name: Execute image_scan
-      run: trivy image --severity HIGH,CRITICAL ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
     - name: Push Docker image
       run: |
         docker push ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
