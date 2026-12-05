@@ -93,7 +93,7 @@ jobs:
     - validate
     - test
     - security
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
