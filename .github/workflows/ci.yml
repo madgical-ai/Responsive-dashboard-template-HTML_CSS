@@ -69,6 +69,7 @@ jobs:
     - name: Install security scanners
       run: |
         pip install --break-system-packages ruff semgrep
+        curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
     - name: Execute dependency_scan
       run: trivy fs --severity HIGH,CRITICAL .
     - name: Execute secret_scan
@@ -110,6 +111,8 @@ jobs:
         tags: |
           ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
           ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:latest
+    - name: Install Trivy
+      run: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
     - name: Execute image_scan
       run: trivy image --severity HIGH,CRITICAL ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
     - name: Upload artifacts
