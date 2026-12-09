@@ -27,8 +27,7 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Execute lint
-      run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error
-        - < Dockerfile
+      run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile
       if: ${{ env.ACT != 'true' }}
     - name: Execute type_check
       run: echo 'Executing type_check'
@@ -40,12 +39,9 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Build test image
-      run: docker build -t ${{ env.REGISTRY }}/${{ github.repository }}:${{ env.IMAGE_TAG
-        }} .
+      run: docker build -t ${{ env.REGISTRY }}/${{ github.repository }}:${{ env.IMAGE_TAG }} .
     - name: Execute unit_test
-      run: docker run --rm -d -p 80:80 --name test-app ${{ env.REGISTRY }}/${{ github.repository
-        }}:${{ env.IMAGE_TAG }} && sleep 2 && (curl -f http://localhost:80 || exit
-        1)
+      run: docker run --rm -d -p 80:80 --name test-app ${{ env.REGISTRY }}/${{ github.repository }}:${{ env.IMAGE_TAG }} && sleep 2 && (curl -f http://localhost:80 || exit 1)
     - name: Execute integration_test
       run: echo 'Executing integration_test'
     - name: Execute coverage
@@ -67,7 +63,7 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Execute dependency_scan
-      uses: aquasecurity/trivy-action@0.28.0
+      uses: aquasecurity/trivy-action@master
       with:
         scan-type: fs
         scan-ref: .
@@ -119,7 +115,7 @@ jobs:
           ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
           ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:latest
     - name: Scan image
-      uses: aquasecurity/trivy-action@0.28.0
+      uses: aquasecurity/trivy-action@master
       with:
         image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
         format: table
