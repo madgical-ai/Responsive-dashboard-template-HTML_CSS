@@ -73,7 +73,10 @@ jobs:
     - name: Execute dependency_scan
       run: trivy fs --severity HIGH,CRITICAL .
     - name: Execute secret_scan
-      run: trufflehog filesystem . --only-verified --fail
+      uses: trufflesecurity/trufflehog@v3.88.2
+      with:
+        path: ./
+        extra_args: --only-verified
       if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
       run: semgrep --config=auto .
