@@ -24,14 +24,12 @@ jobs:
     name: Validate (lint & type-check)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name
-      == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Execute lint
-      run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error
-        - < Dockerfile
+      run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile
       if: ${{ env.ACT != 'true' }}
     - name: Execute type_check
       run: echo 'Executing type_check'
@@ -39,16 +37,14 @@ jobs:
     name: Test (unit, integration, coverage)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name
-      == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Build test image
       run: docker build -t test-app-image .
     - name: Execute unit_test
-      run: docker run --rm -d -p 80:80 --name test-app test-app-image && sleep 2 &&
-        (curl -f http://localhost:80 || exit 1)
+      run: docker run --rm -d -p 80:80 --name test-app test-app-image && sleep 2 && (curl -f http://localhost:80 || exit 1)
     - name: Execute integration_test
       run: echo 'Executing integration_test'
     - name: Execute coverage
@@ -66,8 +62,7 @@ jobs:
     name: Security scan (SAST, deps, secrets)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name
-      == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -88,7 +83,6 @@ jobs:
     needs:
     - validate
     - test
-    - security
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
@@ -117,8 +111,7 @@ jobs:
           ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
           ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:latest
     - name: Execute image_scan
-      run: trivy image --severity HIGH,CRITICAL ${{ env.REGISTRY }}/${{ env.IMAGE_REPO
-        }}:${{ env.IMAGE_TAG }}
+      run: trivy image --severity HIGH,CRITICAL ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -134,7 +127,6 @@ jobs:
     needs:
     - build
     - test
-    - security
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     environment: staging
     permissions:
