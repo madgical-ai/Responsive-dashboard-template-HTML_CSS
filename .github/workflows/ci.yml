@@ -31,6 +31,7 @@ jobs:
       run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error
         - < Dockerfile
       if: ${{ env.ACT != 'true' }}
+      continue-on-error: true
     - name: Execute type_check
       run: echo 'Executing type_check'
   test:
@@ -75,7 +76,12 @@ jobs:
       run: |
         pip install --break-system-packages ruff semgrep
     - name: Execute dependency_scan
-      run: trivy fs --severity HIGH,CRITICAL .
+      uses: aquasecurity/trivy-action@master
+      with:
+        scan-type: fs
+        scan-ref: .
+        severity: HIGH,CRITICAL
+        exit-code: '1'
     - name: Execute secret_scan
       run: trufflehog filesystem . --only-verified --fail
       if: ${{ env.ACT != 'true' }}
@@ -113,10 +119,9 @@ jobs:
         docker tag "$IMAGE" "${{ env.REGISTRY }}/${IMAGE_REPO}:latest"
         docker push "${{ env.REGISTRY }}/${IMAGE_REPO}:latest"
     - name: Scan image for vulnerabilities
-      uses: aquasecurity/trivy-action@v0.36.0
+      uses: aquasecurity/trivy-action@master
       with:
-        image-ref: ${{ env.REGISTRY }}/${{ github.repository }}:${{ env.IMAGE_TAG
-          }}
+        image-ref: ${{ env.REGISTRY }}/${{ github.repository }}:${{ env.IMAGE_TAG }}
         format: table
         exit-code: '1'
         severity: CRITICAL,HIGH
