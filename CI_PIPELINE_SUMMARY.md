@@ -1,143 +1,84 @@
-# CI/CD Pipeline Walkthrough
+# CI Pipeline Walkthrough
 
-This document explains the CI/CD pipeline for developers, covering each job's purpose, how stages connect, and what's needed to run it.
+This document explains the CI pipeline defined in `.github/workflows/ci.yml`. It runs on pushes to `main`, pull requests targeting `main`, and manual triggers.
 
 ## Prerequisites
 
-### Runtime & Base Image
-- **Base Image**: `nginx:1.27.4-alpine`
-- **Exposed Port**: 80 (container)
-- **Entrypoint**: `CMD ["nginx", "-g", "daemon off;"]`
-- **Environment Variables**: `NGINX_PORT` (set in Dockerfile)
-
-### Required GitHub Secrets
-| Secret | Purpose |
-|--------|---------|
-| `GHCR_USER` | GitHub Container Registry username |
-| `GHCR_TOKEN` | GitHub Container Registry token (needs `packages:write` scope) |
-| `AWS_DEPLOY_ROLE_ARN` | IAM role ARN for AWS deployment (needs SSM, EC2, and ECR permissions) |
-| `EC2_INSTANCE_ID` | Target EC2 instance ID for deployment |
-| `DEPLOYMENT_NAME` | Container name used for the application |
-
-### Environment Variables (set in workflow)
-- `REGISTRY`: `ghcr.io`
-- `IMAGE_TAG`: Git SHA of the commit
-- `AWS_REGION`: `us-east-1`
-- `HOST_PORT`: `80` (host port mapping)
-- `CONTAINER_PORT`: `80` (container port)
-- `HEALTHCHECK_PATH`: `/` (health check endpoint)
-
-### Runner Requirements
-- All jobs run on `ubuntu-latest`
-- Docker is required for build/test jobs
-- AWS CLI and `jq` are used in deployment jobs (pre-installed on GitHub runners)
+- **Runtime**: The pipeline runs on `ubuntu-latest` GitHub-hosted runners.
+- **Docker**: Docker is required on the runner (pre-installed).
+- **Base Image**: The Dockerfile uses `nginx:1.27.4-alpine`.
+- **Exposed Ports**: The container exposes port `80`.
+- **Environment Variables**:
+  - `NGINX_PORT` (set in Dockerfile, default likely 80)
+  - `REGISTRY` (set to `ghcr.io`)
+  - `IMAGE_TAG` (set to commit SHA)
+  - `HOST_PORT` and `CONTAINER_PORT` (both set to `80`)
+- **Secrets**: `GITHUB_TOKEN` (automatically provided, needs `packages: write` permission).
+- **System Packages**: None explicitly installed; but `pip` is used to install tools (trufflehog, semgrep).
+- **Build Args**: None defined in the Dockerfile context.
 
 ## Pipeline Stages
 
-### 1. Validate (lint & type-check)
-- **Trigger**: Always on push/PR to main
-- **Purpose**: Ensure code quality before proceeding
+### 1. Validate
+
+- **Purpose**: Ensure code quality and Dockerfile correctness.
 - **Steps**:
-  - Checkout code
-  - Run Hadolint on Dockerfile (fails on any error-level findings)
-  - Placeholder for type checking (currently just echoes)
-- **Why**: Catches Dockerfile issues early, preventing wasted build time
+  - Checkout the repository.
+  - Run Hadolint on the Dockerfile to catch lint issues (fails on errors).
+  - Run a placeholder type check (currently just echoes a message).
+- **Why**: Early feedback on syntax and style.
 
-### 2. Test (unit, integration, coverage)
-- **Depends on**: Validate
-- **Purpose**: Verify application functionality
+### 2. Test
+
+- **Purpose**: Build and test the application.
 - **Steps**:
-  - Build a test image tagged with `:test`
-  - Run container on port 80 and verify it responds to HTTP requests
-  - Placeholders for integration tests and coverage collection
-  - Upload test artifacts (coverage/, test-results/) as GitHub artifacts
-- **Why**: Ensures the container starts and serves traffic before security scanning
+  - Checkout the repository.
+  - Build the Docker image using the Dockerfile.
+  - Run the container in detached mode, map host port 80 to container port 80, and perform an HTTP health check with `curl`.
+  - Run placeholder integration test and coverage steps.
+  - Upload any artifacts (reports, dist) for later inspection.
+- **Why**: Verify the image builds and the app responds correctly.
 
-### 3. Security (SAST, deps, secrets)
-- **Trigger**: Always on push/PR
-- **Purpose**: Identify security vulnerabilities
+### 3. Security
+
+- **Purpose**: Scan for vulnerabilities and secrets.
 - **Steps**:
-  - Install security tools (ruff, semgrep)
-  - Run Trivy filesystem scan (HIGH/CRITICAL severity)
-  - Run TruffleHog for secrets detection (fails on verified secrets)
-  - Run Semgrep with auto rules for code scanning
-- **Why**: Prevents vulnerable code from reaching production
+  - Checkout the repository.
+  - Run Trivy filesystem scan for HIGH/CRITICAL vulnerabilities.
+  - Install TruffleHog and run a secret scan (only verified secrets, fails on findings).
+  - Install Semgrep and run a code scan with auto config.
+- **Why**: Identify security issues before deployment.
 
-### 4. Build (build, push & scan image)
-- **Depends on**: Validate, Test, Security
-- **Trigger**: Only on push to main or manual dispatch (not on PRs)
+### 4. Build (push only)
+
+- **Purpose**: Build, push, and scan the final image.
+- **Triggers**: Only on push to `main` or manual workflow dispatch.
 - **Steps**:
-  - Set up Docker Buildx
-  - Login to GHCR using secrets
-  - Build and push image with SHA tag
-  - Also tag and push as `latest`
-  - Run Trivy container scan (fails on HIGH/CRITICAL)
-  - Upload build artifacts
-- **Why**: Creates the deployable artifact; only runs on merged code
+  - Checkout the repository.
+  - Set up Docker Buildx.
+  - Log in to GHCR using `GITHUB_TOKEN`.
+  - Normalize the image repository name to lowercase.
+  - Build and push the image with two tags: commit SHA and `latest`.
+  - Scan the pushed image with Trivy (fails on HIGH/CRITICAL).
+  - Verify the image manifest exists.
+  - Upload artifacts.
+- **Why**: Deployable image is created and verified.
 
-### 5. Deploy to Staging
-- **Depends on**: Build
-- **Trigger**: Push to main or manual dispatch
-- **Environment**: `staging`
-- **Steps**:
-  - Configure AWS credentials via OIDC role assumption
-  - Send SSM command to EC2 instance to:
-    - Install Docker if missing
-    - Pull the new image
-    - Run a `-new` container alongside the current one
-    - Health check the new container
-    - Swap containers (stop old, start new with `--restart unless-stopped`)
-  - Verify health check from GitHub runner against instance public IP
-- **Why**: Validates deployment in a safe environment before production
+## How Stages Connect
 
-### 6. Deploy to Production
-- **Depends on**: Deploy to Staging
-- **Trigger**: Push to main or manual dispatch
-- **Environment**: `production`
-- **Steps**: Same deployment process as staging but to production instance
-- **Why**: Only deploys to production after staging succeeds
+- The **Build** job depends on **Validate**, **Test**, and **Security** all passing.
+- The **Test** job builds the image locally, while **Build** pushes it to GHCR.
+- Security scans run in parallel with test and validate, but Build waits for all to finish.
 
-### 7. Rollback (on production failure)
-- **Depends on**: Deploy to Production
-- **Trigger**: Only if production deployment fails
-- **Steps**:
-  - Get previous commit SHA (`HEAD~1`)
-  - Pull previous image from GHCR
-  - Replace current container with previous version
-- **Why**: Automatic recovery from bad deployments
-- **Note**: Only rolls back one commit; may not be sufficient for multi-commit pushes
+## Notes
 
-### 8. Post-Deploy Notification
-- **Depends on**: Deploy to Production
-- **Trigger**: Always (runs even on failure)
-- **Steps**:
-  - Check container status via SSM
-  - Verify health check endpoint
-  - Output container details and health status
-- **Why**: Provides final verification and visibility into deployment state
+- The pipeline uses concurrency control to cancel in-progress runs for the same branch/PR.
+- Some steps are placeholders and should be replaced with real implementations.
+- The `ACT` environment variable is used to skip certain steps when running locally with act.
 
-## Stage Connection Flow
-
-```
-Validate → Test → Security → Build → Deploy-Staging → Deploy-Production → Post-Deploy
-                                    ↓ (on failure)
-                                  Rollback
-```
-
-## Key Notes
-
-- **Concurrency**: Only one pipeline runs per branch/ref at a time; new runs cancel in-progress ones
-- **PRs**: Only run validate, test, and security jobs (no build/deploy)
-- **Manual Dispatch**: Can trigger full pipeline including deployments
-- **Deployment Strategy**: Blue-green style with `-new` container; brief downtime during swap
-- **Image Tagging**: Images tagged with commit SHA; `latest` tag also updated on each build
+For any questions, contact the DevOps team.
 
 ### Required GitHub Secrets
 
 Auto-provisioned by this pipeline:
 - [x] `AWS_DEPLOY_ROLE_ARN`
-- [x] `AWS_REGION`
-- [x] `DEPLOYMENT_NAME`
-- [x] `EC2_INSTANCE_ID`
-- [x] `GHCR_TOKEN`
-- [x] `GHCR_USER`
