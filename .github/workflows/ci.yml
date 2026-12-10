@@ -41,8 +41,7 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Build test image
-      run: docker build -t ${{ env.REGISTRY }}/${{ github.repository }}:${{ env.IMAGE_TAG
-        }} .
+      run: docker build -t ${{ env.REGISTRY }}/${{ github.repository }}:${{ env.IMAGE_TAG }} .
     - name: Execute unit_test
       run: |
         docker run --rm -d -p ${{ env.HOST_PORT }}:${{ env.CONTAINER_PORT }} --name test-app ${{ env.REGISTRY }}/${{ github.repository }}:${{ env.IMAGE_TAG }}
