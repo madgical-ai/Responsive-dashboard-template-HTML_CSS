@@ -19,7 +19,8 @@ env:
   AWS_REGION: us-east-1
   HOST_PORT: '80'
   CONTAINER_PORT: '80'
-  IMAGE_REPO: ${{ github.repository }}
+  IMAGE_REPO: ${{ github.repository_owner }}/${{ github.event.repository.name }}
+  IMAGE_REPO_LOWERCASE: ${{ github.repository_owner }}/${{ github.event.repository.name }}
 jobs:
   validate:
     name: Validate (lint & type-check)
@@ -105,12 +106,12 @@ jobs:
         context: .
         push: true
         tags: |
-          ghcr.io/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
-          ghcr.io/${{ env.IMAGE_REPO }}:latest
+          ghcr.io/${{ env.IMAGE_REPO_LOWERCASE }}:${{ env.IMAGE_TAG }}
+          ghcr.io/${{ env.IMAGE_REPO_LOWERCASE }}:latest
     - name: Scan image
       uses: aquasecurity/trivy-action@v0.36.0
       with:
-        image-ref: ghcr.io/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
+        image-ref: ghcr.io/${{ env.IMAGE_REPO_LOWERCASE }}:${{ env.IMAGE_TAG }}
         format: table
         exit-code: '1'
         severity: CRITICAL,HIGH
@@ -149,7 +150,7 @@ jobs:
       with:
         task-definition: task-definition.json
         container-name: ${{ secrets.CONTAINER_NAME }}
-        image: ghcr.io/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
+        image: ghcr.io/${{ env.IMAGE_REPO_LOWERCASE }}:${{ env.IMAGE_TAG }}
     - name: Deploy to ECS
       uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
@@ -198,7 +199,7 @@ jobs:
       with:
         task-definition: task-definition.json
         container-name: ${{ secrets.CONTAINER_NAME }}
-        image: ghcr.io/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
+        image: ghcr.io/${{ env.IMAGE_REPO_LOWERCASE }}:${{ env.IMAGE_TAG }}
     - name: Deploy to ECS
       uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
