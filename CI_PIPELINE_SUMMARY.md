@@ -1,126 +1,156 @@
 # CI/CD Pipeline Walkthrough
 
-This document explains the complete CI/CD pipeline for developers working on this project.
+This document explains the CI/CD pipeline for developers, covering each job, its purpose, and how stages connect.
 
 ## Prerequisites
 
+Before the pipeline can run successfully, the following must be in place:
+
 ### Runtime & Tooling
-- **Docker** with Buildx support (for multi-platform builds)
-- **Node.js** (for type-checking, if applicable)
-- **Python 3** with pip (for security tools)
-- **jq** (for JSON processing in deployment steps)
+- **GitHub Actions runner**: `ubuntu-latest`
+- **Docker**: Required for building and running containers
+- **Python 3**: Required for type checking and security tools (mypy, semgrep, ruff)
+- **AWS CLI**: Required for ECS deployment commands
+- **jq**: Required for task definition manipulation
 
 ### Docker Image
-- **Base Image**: `nginx:1.27.4-alpine`
-- **Exposed Port**: `80`
+- **Base image**: `nginx:1.27.4-alpine`
+- **Exposed port**: 80
 - **Entrypoint**: `CMD ["nginx", "-g", "daemon off;"]`
-- **Environment Variables**: `NGINX_PORT`
+- **Environment variable**: `NGINX_PORT`
 
-### Required Secrets (GitHub Actions)
-- `GITHUB_TOKEN` (automatically provided)
-- `AWS_DEPLOY_ROLE_ARN` — IAM role ARN for AWS deployment
-- `ECS_TASK_FAMILY` — ECS task definition family name
-- `ECS_SERVICE_NAME` — ECS service name
-- `ECS_CLUSTER_NAME` — ECS cluster name
-- `CONTAINER_NAME` — Container name in task definition
-- `ECR_REPOSITORY_URL` — ECR repository URL for the image
+### Required Secrets (GitHub Secrets)
+| Secret | Purpose |
+|--------|---------|
+| `ECR_REPOSITORY_URL` | Amazon ECR repository URL for pushing/pulling images |
+| `AWS_DEPLOY_ROLE_ARN` | IAM role ARN for AWS credential configuration |
+| `ECS_TASK_FAMILY` | ECS task definition family name |
+| `ECS_SERVICE_NAME` | ECS service name to deploy |
+| `ECS_CLUSTER_NAME` | ECS cluster name |
+| `CONTAINER_NAME` | Container name in the task definition |
 
-### Environment Variables (configured in workflow)
-- `REGISTRY` — `ghcr.io` (GitHub Container Registry)
-- `IMAGE_TAG` — Git commit SHA
-- `AWS_REGION` — `us-east-1`
-- `HOST_PORT` — `80` (host port for testing)
-- `CONTAINER_PORT` — `80` (container port)
+### Environment Variables (defined in workflow)
+- `AWS_REGION`: `us-east-1`
+- `IMAGE_TAG`: GitHub commit SHA
+- `HOST_PORT`: `80`
+- `CONTAINER_PORT`: `80`
 
-### AWS Requirements
-- ECS cluster with services configured
-- IAM role with permissions for ECS deployment
-- ECR repository for container images
+### AWS Permissions
+- IAM role must have permissions for:
+  - ECR: `ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:GetDownloadUrlForLayer`, `ecr:BatchGetImage`, `ecr:PutImage`
+  - ECS: `ecs:DescribeServices`, `ecs:DescribeTaskDefinition`, `ecs:UpdateService`, `ecs:Wait`
 
-## Pipeline Stages
+## Pipeline Overview
+
+The pipeline runs on push to `main` or manual dispatch (`workflow_dispatch`). Pull requests trigger validation, testing, and security scanning but skip build/deploy stages.
+
+```
+┌──────────┐     ┌──────┐     ┌──────────┐
+│ validate │────▶│ test │────▶│ security │
+└──────────┘     └──────┘     └──────────┘
+                    │
+                    ▼
+                 ┌───────┐
+                 │ build │
+                 └───────┘
+                    │
+                    ▼
+              ┌────────────┐
+              │ deploy-    │
+              │ staging    │
+              └────────────┘
+                    │
+                    ▼
+             ┌─────────────┐
+             │ deploy-     │
+             │ production  │
+             └─────────────┘
+                    │
+                    ▼
+             ┌─────────────┐
+             │ post-deploy │
+             └─────────────┘
+```
+
+## Job Details
 
 ### 1. Validate (lint & type-check)
-**Trigger**: All pushes and PRs to `main`
 
-Runs Hadolint to lint the Dockerfile and performs type-checking. This is the first gate — if validation fails, no further stages run.
+**Purpose**: Ensure code quality before proceeding.
+
+- **Hadolint**: Lints the Dockerfile with `--failure-threshold error` — any error-level issue fails the job
+- **mypy**: Runs type checking if `pyproject.toml` or `requirements.txt` exists. Note: uses `|| true` so type errors won't fail the pipeline
+- **Skipped when**: Running locally with `act` (env `ACT=true`)
 
 ### 2. Test (unit, integration, coverage)
-**Depends on**: validate
 
-Builds the Docker image and runs it locally, then:
-- **Unit tests**: Verifies the container starts and responds on port 80
-- **Integration tests**: Placeholder for integration test suite
-- **Coverage**: Placeholder for coverage reporting
-- Uploads test artifacts (coverage/, test-results/) for debugging
+**Purpose**: Verify the application works correctly.
+
+- **Build test image**: Builds the Docker image and loads it locally
+- **Unit test**: Runs the container on port 80 and performs health checks with curl (10 retries, 2s apart)
+- **Integration test**: Executes a placeholder command inside the container — **needs real test command**
+- **Coverage**: Generates a placeholder coverage report and uploads it as an artifact
 
 ### 3. Security (SAST, deps, secrets)
-**Runs in parallel** with validate/test (no dependency)
 
-Installs and runs three security tools:
+**Purpose**: Identify security vulnerabilities before deployment.
+
 - **Trivy**: Filesystem scan for HIGH/CRITICAL vulnerabilities (fails if found)
-- **TruffleHog**: Scans git history for verified secrets
-- **Semgrep**: Static analysis with auto-detected rules
+- **TruffleHog**: Scans for verified secrets in the repository
+- **Semgrep**: Runs SAST with auto configuration
+- **Ruff**: Installed but not executed (potential gap)
 
-### 4. Build (build, push & scan image)
-**Depends on**: validate, test, security
-**Trigger**: Push to `main` only (not PRs)
+### 4. Build (push & scan image)
 
-- Builds Docker image with Buildx
-- Pushes to GHCR with tags: `{SHA}` and `latest`
-- Scans the built image with Trivy (fails on HIGH/CRITICAL)
-- Uploads build artifacts
+**Purpose**: Build production image and push to ECR.
+
+- **Triggers**: Only on push to `main` or manual dispatch
+- **AWS auth**: Assumes IAM role and logs into ECR
+- **Build & push**: Pushes image with SHA tag and `latest` tag
+- **Image scan**: Trivy scans the built image for HIGH/CRITICAL vulnerabilities
+- **Artifacts**: Uploads reports and dist files (if present)
 
 ### 5. Deploy to Staging
-**Depends on**: build
-**Trigger**: Push to `main` only
-**Environment**: staging
 
-- Authenticates to AWS via OIDC
-- Downloads current ECS task definition
-- Updates the image to the newly built version
-- Deploys to staging ECS service and waits for stability
+**Purpose**: Deploy to staging environment for validation.
+
+- **Triggers**: After successful build
+- **Process**: Downloads current task definition, renders with new image, deploys to ECS
+- **Verification**: Waits for service stability
+- **Capacity**: Ensures desired count is 1
 
 ### 6. Deploy to Production
-**Depends on**: deploy-staging
-**Trigger**: Push to `main` only
-**Environment**: production
 
-Same process as staging but deploys to the production ECS service. This is automatic — no manual approval required.
+**Purpose**: Deploy to production environment.
 
-### 7. Rollback (on failure)
-**Depends on**: deploy-production
-**Trigger**: Only if production deployment fails
+- **Triggers**: After successful staging deployment
+- **Process**: Same as staging deployment
+- **Environment**: Uses `production` environment (may have approval gates configured in GitHub)
 
-Forces a new deployment of the ECS service to roll back to the previous task definition.
+### 7. Rollback (on production failure)
+
+**Purpose**: Automatically rollback if production deployment fails.
+
+- **Triggers**: Only when `deploy-production` fails
+- **Process**: Calculates previous task definition revision, rolls back ECS service
+- **Verification**: Waits for service stability
 
 ### 8. Post-deploy Notification
-**Depends on**: deploy-production
-**Trigger**: Always (success or failure)
 
-Placeholder for post-deployment notifications (e.g., Slack, email).
+**Purpose**: Report deployment status.
 
-## How Stages Connect
+- **Triggers**: Always runs after deploy-production and rollback
+- **Output**: Prints deployment status and workflow URL
 
-```
-validate → test → build → deploy-staging → deploy-production → post-deploy
-    ↘         ↗                    ↘                    ↘
-  security  (parallel)            (on failure)          (always)
-                                    rollback
-```
+## Key Considerations
 
-## Key Behaviors
+1. **Concurrency**: Pipeline cancels in-progress runs for the same branch/ref
+2. **Permissions**: Uses OIDC (`id-token: write`) for AWS authentication
+3. **Caching**: Docker layer caching across jobs using Buildx cache
+4. **Placeholder commands**: Integration test and coverage are placeholders — replace with real implementations
+5. **Type check non-blocking**: mypy failures won't block the pipeline
+6. **Rollback scope**: Only triggers on production failure, not staging
 
-- **Concurrency**: Only one run per branch/PR at a time; newer runs cancel older ones
-- **Permissions**: Uses OIDC for AWS (no static credentials), minimal GitHub token permissions
-- **Failure handling**: Security scans and image scans fail the pipeline on HIGH/CRITICAL issues
-- **Artifacts**: Test results and build artifacts are preserved for debugging
-
-## Local Development
-
-To test locally before pushing:
-1. Run Hadolint: `docker run --rm -i hadolint/hadolint < Dockerfile`
-2. Build and test: `docker build -t test-app . && docker run -p 80:80 test-app`
-3. Run security scans locally with Trivy, Semgrep, and TruffleHog
 
 ### Required GitHub Secrets
 
@@ -128,7 +158,9 @@ Auto-provisioned by this pipeline:
 - [x] `AWS_DEPLOY_ROLE_ARN`
 - [x] `AWS_REGION`
 - [x] `CONTAINER_NAME`
-- [x] `ECR_REPOSITORY_URL`
 - [x] `ECS_CLUSTER_NAME`
 - [x] `ECS_SERVICE_NAME`
 - [x] `ECS_TASK_FAMILY`
+
+Unresolved / failed to provision (add manually in GitHub before merging):
+- [ ] `ECR_REPOSITORY_URL`
