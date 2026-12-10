@@ -6,6 +6,7 @@ on:
   pull_request:
     branches:
     - main
+  workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -121,9 +122,6 @@ jobs:
           reports/**
           dist/**
         if-no-files-found: warn
-    permissions:
-      packages: write
-      contents: read
   deploy-staging:
     name: Deploy to staging
     runs-on: ubuntu-latest
