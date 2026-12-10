@@ -1,117 +1,152 @@
 # CI/CD Pipeline Walkthrough
 
-This document explains the CI/CD pipeline defined in `.github/workflows/ci.yml`. It covers validation, testing, security scanning, building, and deployment to staging and production.
+This document explains the GitHub Actions workflow that runs on every push to `main` and on pull requests targeting `main`. The pipeline validates, tests, secures, builds, and deploys the application to AWS ECS.
 
 ## Prerequisites
 
-Before CI can run successfully, the following must be in place:
+Before this pipeline can run successfully, the following must be in place:
 
-- **Runtime**: Docker (on GitHub runners and target EC2 instances).
-- **Base image**: `nginx:1.27.4-alpine` (pulled during build).
-- **Exposed port**: `80` (container and host).
-- **Health check path**: `/health` (must be served by the app).
-- **Environment variables** (set in workflow):
-  - `REGISTRY=ghcr.io`
-  - `IMAGE_TAG` (auto-set to commit SHA)
-  - `AWS_REGION=us-east-1`
-  - `HOST_PORT=80`
-  - `CONTAINER_PORT=80`
-  - `HEALTHCHECK_PATH=/health`
-- **Secrets** (must be configured in GitHub):
-  - `AWS_DEPLOY_ROLE_ARN` – IAM role for AWS credentials.
-  - `EC2_INSTANCE_ID` – ID of the EC2 instance for deployment.
-  - `GHCR_USER` (optional) – GHCR username; defaults to `github.actor`.
-  - `GHCR_TOKEN` (optional) – GHCR token; defaults to `GITHUB_TOKEN`.
-- **Permissions**: The workflow requests `packages: write` for GHCR push, `id-token: write` for AWS OIDC, and `contents: read`.
-- **System packages on EC2**: Docker (installed automatically if missing) and `curl`/`wget` for health checks.
+### Runtime & Base Image
+- **Base Image**: `nginx:1.27.4-alpine` (from the Dockerfile)
+- **Exposed Port**: `80`
+- **Entrypoint**: `CMD ["nginx", "-g", "daemon off;"]`
+- **Environment Variable**: `NGINX_PORT` (set in the container)
+
+### Required Secrets (GitHub Secrets)
+- `AWS_DEPLOY_ROLE_ARN` – IAM role ARN for AWS deployment (must have ECS permissions)
+- `ECS_TASK_FAMILY` – Name of the ECS task definition family
+- `ECS_SERVICE_NAME` – Name of the ECS service to update
+- `ECS_CLUSTER_NAME` – Name of the ECS cluster
+- `CONTAINER_NAME` – Name of the container in the task definition
+
+### Environment Variables (set in workflow)
+- `IMAGE_TAG` – Set to the GitHub SHA (commit hash)
+- `AWS_REGION` – Set to `us-east-1`
+- `HOST_PORT` – Set to `80`
+- `CONTAINER_PORT` – Set to `80`
+- `IMAGE_REPO` – Set to the GitHub repository name
+
+### Permissions
+- **Repository**: `contents: read`, `id-token: write`, `packages: write`
+- **GHCR**: The workflow logs in with `GITHUB_TOKEN` and pushes images to `ghcr.io`
+
+### System Tools (installed during the security job)
+- `pip` (for installing Python tools)
+- `curl` (for downloading Trivy and TruffleHog)
+- `jq` (for JSON processing in deployment steps)
+
+### AWS Resources
+- ECS cluster and service must already exist
+- Task definition must exist (the workflow downloads and updates it)
+- IAM role must allow ECS service updates and task definition registration
+
+---
 
 ## Pipeline Stages
 
 ### 1. Validate (lint & type-check)
-- **Runs on**: push, pull_request, workflow_dispatch.
-- **Steps**:
-  - Checkout code.
-  - Run Hadolint on the Dockerfile with `--failure-threshold error`.
-  - Placeholder type-check (currently just echoes).
-- **Purpose**: Catch Dockerfile issues early.
+
+**Purpose**: Ensure code quality and Dockerfile correctness before proceeding.
+
+- **Checkout**: Clones the repository.
+- **Hadolint**: Runs `hadolint/hadolint` against the Dockerfile to catch common Dockerfile issues.
+- **Type check**: Placeholder step that echoes "Executing type_check" – replace with your actual type checker (e.g., `tsc`, `mypy`).
 
 ### 2. Test (unit, integration, coverage)
-- **Runs on**: push, pull_request, workflow_dispatch.
-- **Steps**:
-  - Build the Docker image (`test-app-image`).
-  - Run the container and perform a basic HTTP check on port 80.
-  - Placeholder integration test and coverage steps.
-  - Upload artifacts (reports, dist) if present.
-- **Purpose**: Verify the app starts and responds.
 
-### 3. Security scan (SAST, deps, secrets)
-- **Runs on**: push, pull_request, workflow_dispatch.
-- **Steps**:
-  - Install `ruff`, `semgrep` via pip.
-  - Run Trivy filesystem scan for HIGH/CRITICAL vulnerabilities.
-  - Run TruffleHog for verified secrets.
-  - Run Semgrep with auto config.
-- **Purpose**: Identify security issues before deployment.
+**Purpose**: Verify the application works correctly.
 
-### 4. Build, push & scan image
-- **Runs on**: push, workflow_dispatch (not on PRs).
-- **Depends on**: validate, test, security.
-- **Steps**:
-  - Set up Docker Buildx.
-  - Log in to GHCR.
-  - Build and push image with tags: `sha-<commit>` and `latest`.
-  - Run Trivy image scan for HIGH/CRITICAL.
-  - Upload artifacts.
-- **Purpose**: Create a deployable image and ensure it's clean.
+- **Build test image**: Builds the Docker image with the current SHA as tag.
+- **Unit test**: Starts the container on port 80 and checks that it responds to HTTP requests with `curl -f`.
+- **Integration test**: Placeholder step – replace with your integration test suite.
+- **Coverage**: Placeholder step – replace with your coverage tool (e.g., `pytest --cov`, `jest --coverage`).
+- **Upload artifacts**: Saves `coverage/` and `test-results/` directories as artifacts (ignored if not found).
 
-### 5. Deploy to staging
-- **Runs on**: push, workflow_dispatch.
-- **Depends on**: build, test, security.
-- **Environment**: `staging`.
-- **Steps**:
-  - Configure AWS credentials via OIDC.
-  - Send SSM command to EC2 to pull and run the new image (with health check inside container).
-  - Perform external health check on `http://<instance-ip>:80/health`.
-  - Upload artifacts.
-- **Purpose**: Deploy to staging and verify it's healthy.
+### 3. Security (SAST, deps, secrets)
 
-### 6. Deploy to production
-- **Runs on**: push, workflow_dispatch.
-- **Depends on**: deploy-staging.
-- **Environment**: `production`.
-- **Steps**: Same as staging deploy, but to production instance.
-- **Purpose**: Deploy to production after staging passes.
+**Purpose**: Identify vulnerabilities and secrets before deployment.
 
-### 7. Rollback on production deploy failure
-- **Runs on**: only if `deploy-production` fails.
-- **Steps**:
-  - Determine previous commit SHA (`HEAD~1`).
-  - Pull the previous image and restart the container.
-- **Purpose**: Automatically revert to the last known good image.
+- **Install tools**: Installs `ruff`, `semgrep`, `trivy`, and `trufflehog`.
+- **Dependency scan**: Runs `trivy fs` to scan the filesystem for HIGH/CRITICAL vulnerabilities in dependencies.
+- **Secret scan**: Runs `trufflehog` to detect verified secrets in the git history (only on the latest commit).
+- **Code scan**: Runs `semgrep --config=auto` for static analysis.
 
-### 8. Post-deploy notification
-- **Runs on**: always after `deploy-production` (success or failure).
-- **Steps**:
-  - Check container status via SSM.
-- **Purpose**: Provide visibility into the deployed container state.
+### 4. Build (build, push & scan image)
+
+**Purpose**: Create and publish the production image.
+
+- **Runs only on**: `push` to `main` or `workflow_dispatch` (not on PRs).
+- **Buildx**: Sets up Docker Buildx for multi-platform builds.
+- **Login to GHCR**: Authenticates with `GITHUB_TOKEN`.
+- **Build & push**: Builds the image and pushes it to `ghcr.io/<repo>:<sha>` and `ghcr.io/<repo>:latest`.
+- **Image scan**: Runs Trivy against the built image with `exit-code: 1`, failing the job if HIGH/CRITICAL vulnerabilities are found.
+- **Upload artifacts**: Saves `reports/` and `dist/` (if present).
+
+### 5. Deploy to Staging
+
+**Purpose**: Deploy the image to the staging environment for validation.
+
+- **Runs only on**: `push` to `main` or `workflow_dispatch`.
+- **AWS credentials**: Assumes the IAM role from `AWS_DEPLOY_ROLE_ARN`.
+- **ECR login**: Authenticates with Amazon ECR (though the image is from GHCR, this may be for pulling base images).
+- **Download task definition**: Fetches the current ECS task definition and strips metadata.
+- **Render task definition**: Updates the container image to the new GHCR image.
+- **Deploy to ECS**: Updates the ECS service and waits for stability.
+- **Health check & smoke test**: Placeholder steps – replace with real health checks.
+
+### 6. Deploy to Production
+
+**Purpose**: Deploy the same image to production after staging succeeds.
+
+- **Runs only on**: `push` to `main` or `workflow_dispatch`.
+- **Same process as staging**: Downloads task definition, renders with new image, deploys to ECS.
+- **Health check & smoke test**: Placeholder steps – replace with real checks.
+
+### 7. Rollback (on production deploy failure)
+
+**Purpose**: Recover from a failed production deployment.
+
+- **Runs only if**: `deploy-production` fails.
+- **Action**: Forces a new deployment on the ECS service. Note: This does not roll back to a previous image – it just restarts the current one. A proper rollback would require specifying a previous image tag.
+
+### 8. Post-deploy (notification)
+
+**Purpose**: Run after deployment completes (success or failure).
+
+- **Runs always**: Uses `if: always()` so it runs even if deployment fails.
+- **Placeholder**: Echoes "Executing post_deploy" – replace with notification logic (e.g., Slack, email).
+
+---
 
 ## How Stages Connect
 
-- **PRs**: Only validate, test, and security run (no build/deploy).
-- **Push to main**: All stages run sequentially: validate → test → security → build → deploy-staging → deploy-production → post-deploy. If production fails, rollback runs.
-- **Manual trigger**: Same as push, but can be run anytime.
+```
+validate → test → security → build → deploy-staging → deploy-production → post-deploy
+                                          ↓ (on failure)          ↓ (on failure)
+                                          rollback               rollback
+```
 
-## Notes
-- The pipeline uses `concurrency` to cancel in-progress runs for the same branch.
-- Some test/coverage steps are placeholders; they should be replaced with real commands.
-- The rollback assumes the previous commit's image exists in GHCR; ensure images are retained.
+- **validate**, **test**, and **security** run in parallel after checkout.
+- **build** waits for all three to succeed.
+- **deploy-staging** runs after build succeeds.
+- **deploy-production** runs after staging succeeds.
+- **rollback** triggers if production deployment fails.
+- **post-deploy** always runs after production deployment.
+
+## Important Notes
+
+- **PRs only run validate, test, and security** – builds and deployments are skipped on PRs.
+- **Concurrency**: Only one run per branch/ref at a time; new runs cancel in-progress ones.
+- **Placeholder steps**: Several steps (type_check, integration_test, coverage, health checks, smoke tests) are placeholders and must be replaced with real implementations.
+- **Rollback is limited**: It forces a new deployment but does not revert to a previous image version.
 
 ### Required GitHub Secrets
 
 Auto-provisioned by this pipeline:
 - [x] `AWS_DEPLOY_ROLE_ARN`
 - [x] `AWS_REGION`
-- [x] `DEPLOYMENT_NAME`
-- [x] `EC2_INSTANCE_ID`
-- [x] `GHCR_TOKEN`
-- [x] `GHCR_USER`
+- [x] `CONTAINER_NAME`
+- [x] `ECR_REPOSITORY_URL`
+- [x] `ECS_CLUSTER_NAME`
+- [x] `ECS_SERVICE_NAME`
+- [x] `ECS_TASK_FAMILY`
