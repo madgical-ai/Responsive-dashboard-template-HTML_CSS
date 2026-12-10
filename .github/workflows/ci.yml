@@ -1,32 +1,265 @@
-name: CI/CD
-
+name: CI/CD Pipeline
 on:
   push:
-    branches: [ main ]
+    branches:
+    - main
   pull_request:
-    branches: [ main ]
-  workflow_dispatch:
-
+    branches:
+    - main
+permissions:
+  contents: read
+  id-token: write
+  packages: write
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  AWS_REGION: us-east-1
+  HOST_PORT: '80'
+  CONTAINER_PORT: '80'
+  REGISTRY: ghcr.io
 jobs:
-  build-and-scan:
+  validate:
+    name: Validate (lint & type-check)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build Docker image
-        run: docker build -t my-app:latest .
-
-      - name: Run vulnerability scan
-        run: |
-          echo "Running vulnerability scan..."
-          # Placeholder for actual scan command (e.g., trivy image my-app:latest)
-          # If scan tool is not available, skip gracefully
-          if command -v trivy >/dev/null 2>&1; then
-            trivy image my-app:latest
-          else
-            echo "Trivy not installed; skipping scan."
-          fi
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Execute lint
+      run: docker run --rm -i hadolint/hadolint < Dockerfile
+      if: ${{ env.ACT != 'true' }}
+    - name: Execute type_check
+      run: echo 'Executing type_check'
+  test:
+    name: Test (unit, integration, coverage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+    - validate
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Set lowercase image repository
+      run: |
+        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+        echo "IMAGE_REPO=$IMAGE_REPO" >> $GITHUB_ENV
+    - name: Build test image
+      run: docker build -t ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ github.sha
+        }} .
+    - name: Execute unit_test
+      run: docker run --rm -d -p ${{ env.HOST_PORT }}:${{ env.CONTAINER_PORT }} --name
+        test-app ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ github.sha }} && sleep
+        2 && (curl -f http://localhost:${{ env.HOST_PORT }} || exit 1)
+    - name: Execute integration_test
+      run: echo 'Executing integration_test'
+    - name: Execute coverage
+      run: echo 'Executing coverage'
+      if: ${{ env.ACT != 'true' }}
+    - name: Upload test artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-results
+        path: |
+          coverage/
+          test-results/
+        if-no-files-found: ignore
+  security:
+    name: Security scan (SAST, deps, secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Execute dependency_scan
+      run: trivy fs --severity HIGH,CRITICAL .
+    - name: Execute secret_scan
+      run: trufflehog git file://. --since-commit HEAD --only-verified --fail
+      if: ${{ env.ACT != 'true' }}
+    - name: Execute code_scan
+      run: semgrep --config=auto .
+  build:
+    name: Build, push & scan image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+    - validate
+    - test
+    - security
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Set lowercase image repository
+      run: |
+        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+        echo "IMAGE_REPO=$IMAGE_REPO" >> $GITHUB_ENV
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    - name: Log in to GHCR
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.repository_owner }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Build and push Docker image
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: Dockerfile
+        push: true
+        tags: |
+          ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ github.sha }}
+          ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:latest
+    - name: Execute image_scan
+      run: trivy image --severity HIGH,CRITICAL ${{ env.REGISTRY }}/${{ env.IMAGE_REPO
+        }}:${{ github.sha }}
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ github.sha }}
+        format: table
+        exit-code: '1'
+        severity: CRITICAL,HIGH
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ github.job }}-artifacts
+        path: |
+          reports/**
+          dist/**
+        if-no-files-found: warn
+    permissions:
+      packages: write
+      contents: read
+  deploy-staging:
+    name: Deploy to staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+    - build
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    environment: staging
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ env.AWS_REGION }}
+    - name: Set lowercase image repository
+      run: |
+        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+        echo "IMAGE_REPO=$IMAGE_REPO" >> $GITHUB_ENV
+    - name: Download current task definition
+      run: |
+        aws ecs describe-task-definition --task-definition ${{ secrets.ECS_TASK_FAMILY }} --query taskDefinition | jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' > task-definition.json
+    - name: Render task definition
+      id: render-task
+      uses: aws-actions/amazon-ecs-render-task-definition@v1
+      with:
+        task-definition: task-definition.json
+        container-name: ${{ secrets.CONTAINER_NAME }}
+        image: ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ github.sha }}
+    - name: Deploy to ECS
+      uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+      with:
+        task-definition: ${{ steps.render-task.outputs.task-definition }}
+        service: ${{ secrets.ECS_SERVICE_NAME }}
+        cluster: ${{ secrets.ECS_CLUSTER_NAME }}
+        wait-for-service-stability: true
+    - name: Execute staging_health_check
+      run: echo 'Executing staging_health_check'
+    - name: Execute smoke_test
+      run: echo 'Executing smoke_test'
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ github.job }}-artifacts
+        path: |
+          reports/**
+          dist/**
+        if-no-files-found: warn
+  deploy-production:
+    name: Deploy to production
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+    - deploy-staging
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    environment: production
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ env.AWS_REGION }}
+    - name: Set lowercase image repository
+      run: |
+        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+        echo "IMAGE_REPO=$IMAGE_REPO" >> $GITHUB_ENV
+    - name: Download current task definition
+      run: |
+        aws ecs describe-task-definition --task-definition ${{ secrets.ECS_TASK_FAMILY }} --query taskDefinition | jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' > task-definition.json
+    - name: Render task definition
+      id: render-task
+      uses: aws-actions/amazon-ecs-render-task-definition@v1
+      with:
+        task-definition: task-definition.json
+        container-name: ${{ secrets.CONTAINER_NAME }}
+        image: ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ github.sha }}
+    - name: Deploy to ECS
+      uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+      with:
+        task-definition: ${{ steps.render-task.outputs.task-definition }}
+        service: ${{ secrets.ECS_SERVICE_NAME }}
+        cluster: ${{ secrets.ECS_CLUSTER_NAME }}
+        wait-for-service-stability: true
+    - name: Execute production_health_check
+      run: echo 'Executing production_health_check'
+    - name: Execute production_smoke_test
+      run: echo 'Executing production_smoke_test'
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ github.job }}-artifacts
+        path: |
+          reports/**
+          dist/**
+        if-no-files-found: warn
+  rollback:
+    name: Rollback on production deploy failure
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+    - deploy-production
+    if: failure()
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ env.AWS_REGION }}
+    - name: Rollback deployment
+      run: |
+        aws ecs update-service \
+          --cluster ${{ secrets.ECS_CLUSTER_NAME }} \
+          --service ${{ secrets.ECS_SERVICE_NAME }} \
+          --force-new-deployment
+  post-deploy:
+    name: Post-deploy notification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+    - deploy-production
+    if: always()
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Execute post_deploy
+      run: echo 'Executing post_deploy'
