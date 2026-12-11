@@ -9,7 +9,8 @@ ENV NGINX_PORT=8080 \
     NGINX_ENTRYPOINT_QUIET_LOGS=1
 
 USER 0
-RUN printf "%s\n" \
+RUN apk upgrade --no-cache brotli-libs \
+    && printf "%s\n" \
       'server {' \
       '    listen       8080;' \
       '    listen       [::]:8080;' \
