@@ -252,10 +252,10 @@ jobs:
             "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; else apt-get update && apt-get install -y docker.io; fi; fi",
             "systemctl enable --now docker 2>/dev/null || service docker start 2>/dev/null || true",
             "for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done",
-            "docker ps --format {{.Names}} | grep -q " + ($app_name | @sh) + " || { echo 'Container not running'; exit 1; }",
+            "docker ps --format {{.Names}} | grep -q " + ($app_name | @sh) + " || { echo \"Container not running\"; exit 1; }",
             "for i in $(seq 1 15); do curl -sf http://localhost:" + ($host_port | @sh) + ($healthcheck_path | @sh) + " >/dev/null 2>&1 && break || sleep 1; done",
-            "curl -sf http://localhost:" + ($host_port | @sh) + ($healthcheck_path | @sh) + " >/dev/null 2>&1 || { echo 'Health check failed'; exit 1; }",
-            "echo 'Staging health check passed'"
+            "curl -sf http://localhost:" + ($host_port | @sh) + ($healthcheck_path | @sh) + " >/dev/null 2>&1 || { echo \"Health check failed\"; exit 1; }",
+            "echo \"Staging health check passed\""
           ]}')
 
         aws ssm send-command \
@@ -408,10 +408,10 @@ jobs:
             "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; else apt-get update && apt-get install -y docker.io; fi; fi",
             "systemctl enable --now docker 2>/dev/null || service docker start 2>/dev/null || true",
             "for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done",
-            "docker ps --format {{.Names}} | grep -q " + ($app_name | @sh) + " || { echo 'Container not running'; exit 1; }",
+            "docker ps --format {{.Names}} | grep -q " + ($app_name | @sh) + " || { echo \"Container not running\"; exit 1; }",
             "for i in $(seq 1 15); do curl -sf http://localhost:" + ($host_port | @sh) + ($healthcheck_path | @sh) + " >/dev/null 2>&1 && break || sleep 1; done",
-            "curl -sf http://localhost:" + ($host_port | @sh) + ($healthcheck_path | @sh) + " >/dev/null 2>&1 || { echo 'Health check failed'; exit 1; }",
-            "echo 'Production health check passed'"
+            "curl -sf http://localhost:" + ($host_port | @sh) + ($healthcheck_path | @sh) + " >/dev/null 2>&1 || { echo \"Health check failed\"; exit 1; }",
+            "echo \"Production health check passed\""
           ]}')
 
         aws ssm send-command \
@@ -575,7 +575,7 @@ jobs:
           '{commands: [
                 "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; fi; systemctl enable --now docker; fi",
         "set -e",
-            "docker ps --format {{.Names}} | grep -q " + ($app_name | @sh) + " || { echo 'Container not running'; exit 1; }",
+            "docker ps --format {{.Names}} | grep -q " + ($app_name | @sh) + " || { echo \"Container not running\"; exit 1; }",
             "docker inspect " + ($app_name | @sh) + " --format \"{{.State.Status}}\" 2>/dev/null || echo \"Container not found\""
           ]}')
 
