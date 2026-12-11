@@ -70,7 +70,13 @@ jobs:
       run: |
         pip install --break-system-packages ruff semgrep
     - name: Execute dependency_scan
-      run: trivy fs --severity HIGH,CRITICAL .
+      uses: aquasecurity/trivy-action@0.28.0
+      with:
+        scan-type: fs
+        scan-ref: .
+        format: table
+        exit-code: '1'
+        severity: HIGH,CRITICAL
     - name: Execute secret_scan
       run: ruff check .
       if: ${{ env.ACT != 'true' }}
@@ -112,7 +118,7 @@ jobs:
           ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
           ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:latest
     - name: Scan image
-      uses: aquasecurity/trivy-action@v0.36.0
+      uses: aquasecurity/trivy-action@0.28.0
       with:
         image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
         format: table
