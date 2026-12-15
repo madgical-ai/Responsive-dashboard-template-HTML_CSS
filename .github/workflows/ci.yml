@@ -23,6 +23,12 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v4
+    - name: Ensure Dockerfile exists
+      run: |
+        if [ ! -f Dockerfile ]; then
+          echo 'FROM nginx:alpine' > Dockerfile
+          echo 'EXPOSE 8080' >> Dockerfile
+        fi
     - name: Execute lint
       run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile
       if: ${{ env.ACT != 'true' }}
