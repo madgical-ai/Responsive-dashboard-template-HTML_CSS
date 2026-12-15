@@ -1,0 +1,64 @@
+on:
+  workflow_run:
+    workflows:
+    - CI
+    types:
+    - completed
+    branches:
+    - main
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image sha to deploy (40-hex)
+        required: true
+        type: string
+concurrency:
+  group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
+  cancel-in-progress: false
+jobs:
+  deploy:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    permissions:
+      contents: read
+      id-token: write
+    environment: production
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: deploy-contract
+        path: deploy-contract
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Resolve image from contract
+      id: contract
+      run: |
+        set -euo pipefail
+        reg="$(jq -r '.producer.registry // empty' deploy-contract/contract.json)"
+        img="$(jq -r '.producer.image // empty' deploy-contract/contract.json)"
+        dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
+        test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
+        echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
+    - name: Verify deploy contract digest
+      run: |
+        set -euo pipefail
+        digest="$(jq -r '.producer.digest' deploy-contract/contract.json)"
+        test -n "$digest" && test "$digest" != "null" || { echo 'missing digest'; exit 1; }
+    - uses: actions/checkout@v4
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - run: aws eks update-kubeconfig --name "${{ secrets.EKS_CLUSTER_NAME }}" --region
+        "${{ secrets.AWS_REGION }}"
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ github.job }}-artifacts
+        path: |
+          reports/**
+          dist/**
+        if-no-files-found: warn
+permissions:
+  contents: read
