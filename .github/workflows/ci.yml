@@ -7,47 +7,44 @@ on:
     branches:
     - main
   workflow_dispatch: {}
+permissions:
+  contents: read
+  packages: write
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-permissions:
-  contents: read
 env:
   REGISTRY: ghcr.io
   IMAGE_TAG: ${{ github.sha }}
-  NGINX_PORT: 8080
+  NGINX_PORT: '8080'
 jobs:
   validate:
+    name: Validate
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
     - name: Checkout
       uses: actions/checkout@v4
-    - name: Ensure Dockerfile exists
-      run: |
-        if [ ! -f Dockerfile ]; then
-          echo 'FROM nginx:alpine' > Dockerfile
-          echo 'EXPOSE 8080' >> Dockerfile
-        fi
     - name: Execute lint
-      run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile
+      run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error
+        - < Dockerfile
       if: ${{ env.ACT != 'true' }}
     - name: Execute type_check
       run: echo 'Executing type_check'
   test:
+    name: Test
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs:
+    - validate
     steps:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Build test image
-      run: |
-        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-        docker build -t ${{ env.REGISTRY }}/${IMAGE_REPO}:test .
+      run: docker build -t test-app:${{ github.sha }} .
     - name: Execute unit_test
       run: |
-        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-        docker run --rm -d -p 8080:8080 --name test-app ${{ env.REGISTRY }}/${IMAGE_REPO}:test
+        docker run --rm -d -p 8080:8080 --name test-app test-app:${{ github.sha }}
         sleep 2
         curl -f http://localhost:8080 || exit 1
     - name: Execute integration_test
@@ -56,25 +53,25 @@ jobs:
       run: echo 'Executing coverage'
       if: ${{ env.ACT != 'true' }}
     - name: Upload test artifacts
-      if: always()
       uses: actions/upload-artifact@v4
       with:
         name: test-results
         path: |
-          **/test-results/**
           **/coverage/**
+          **/test-results/**
         if-no-files-found: ignore
   security:
+    name: Security
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs:
+    - validate
     steps:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Install security tools
       run: |
-        pip install --break-system-packages ruff semgrep
-        curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v0.36.0
-        curl -sfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /usr/local/bin v3.88.2
+        pip install --break-system-packages semgrep
     - name: Execute dependency_scan
       run: trivy fs --severity HIGH,CRITICAL .
     - name: Execute secret_scan
@@ -83,21 +80,51 @@ jobs:
     - name: Execute code_scan
       run: semgrep --config=auto .
   build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs:
-    - validate
     - test
     - security
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write
     steps:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v3
+    - name: Normalize image repository
+      run: |
+        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+        echo "IMAGE_REPO=$IMAGE_REPO" >> $GITHUB_ENV
+    - name: Build Docker image
+      run: |
+        docker build -t ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }} .
+        docker tag ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }} ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:latest
+    - name: Execute image_scan
+      run: trivy image --severity HIGH,CRITICAL ${{ env.REGISTRY }}/${{ env.IMAGE_REPO
+        }}:${{ env.IMAGE_TAG }}
+    - name: Upload image artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: docker-image
+        path: /tmp/image.tar
+        if-no-files-found: ignore
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+    - build
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    - name: Normalize image repository
+      run: |
+        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+        echo "IMAGE_REPO=$IMAGE_REPO" >> $GITHUB_ENV
     - name: Log in to GitHub Container Registry
       uses: docker/login-action@v3
       with:
@@ -108,21 +135,42 @@ jobs:
       uses: docker/build-push-action@v6
       with:
         context: .
-        file: ./Dockerfile
         push: true
         tags: |
-          ${{ env.REGISTRY }}/${{ github.repository }}:${{ env.IMAGE_TAG }}
-          ${{ env.REGISTRY }}/${{ github.repository }}:latest
-    - name: Execute image_scan
-      run: |
-        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-        trivy image --severity HIGH,CRITICAL ${{ env.REGISTRY }}/${IMAGE_REPO}:${{ env.IMAGE_TAG }}
-    - name: Upload build artifacts
-      if: always()
+          ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
+          ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:latest
+    - name: Scan pushed image
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
+        format: table
+        exit-code: '1'
+        severity: CRITICAL,HIGH
+    - name: Execute push_image
+      run: echo 'Executing push_image'
+    - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: build-logs
+        name: ${{ github.job }}-artifacts
         path: |
-          **/build.log
-          **/docker-build.log
-        if-no-files-found: ignore
+          reports/**
+          dist/**
+        if-no-files-found: warn
+    - name: Write deploy contract
+      run: |
+        set -euo pipefail
+        cat > contract.json <<'CONTRACT_JSON'
+        {"ci_workflow_name": "CI", "consumer": {"environment": "production", "provider": "", "secrets": ["AWS_DEPLOY_ROLE_ARN", "AWS_REGION", "GHCR_TOKEN", "GHCR_USER"], "service": "", "target_type": "ec2_ssm"}, "contract_version": "1.0", "producer": {"digest": null, "image": "", "platform": "linux/amd64", "registry": "ghcr.io", "scan_result": "", "tag": "", "type": "container_registry"}, "requirements": {"digest_required": true, "healthcheck": "/", "secrets_closed_set": true}}
+        CONTRACT_JSON
+        digest="${{ steps.push.outputs.digest }}"
+        test -n "$digest" && test "$digest" != "null" || { echo 'missing image digest from push' >&2; exit 1; }
+        jq --arg d "$digest" '.producer.digest = $d' contract.json > contract.tmp && mv contract.tmp contract.json
+        test -s contract.json
+    - name: Upload deploy contract
+      uses: actions/upload-artifact@v4
+      with:
+        name: deploy-contract
+        path: contract.json
+    permissions:
+      packages: write
+      contents: read

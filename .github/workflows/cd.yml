@@ -42,13 +42,13 @@ jobs:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         aws-region: ${{ secrets.AWS_REGION }}
     - name: Deploy image via SSM
-      run: |-
+      run: |
         set -euo pipefail
         img="$(jq -r '.producer.registry + "/" + .producer.image + "@" + .producer.digest' deploy-contract/contract.json)"
         case "$img" in */@*|*@) echo "missing image ref: $img" >&2; exit 1;; esac
         instance_id="i-03d2d7aa5db410f34"
         params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[    "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; fi; systemctl enable --now docker; fi",
-        ("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker stop app || true"),("docker rm app || true"),("docker run -d --name app -p 80:8080 " + $img),("docker ps --filter name=app")]}')"
+        ("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker rm -f app-container || true"),("docker run -d --name app-container --restart always -p 80:8080 " + $img),("docker ps --filter name=app-container")]}')"
         cmd_id="$(aws ssm send-command \
           --instance-ids "$instance_id" \
           --document-name "AWS-RunShellScript" \
@@ -64,5 +64,19 @@ jobs:
           reports/**
           dist/**
         if-no-files-found: warn
+  healthcheck:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Post-deploy healthcheck
+      run: |
+        set -euo pipefail
+        for i in $(seq 1 10); do
+          curl -fsS 'http://100.56.255.15:80/' && exit 0
+          sleep 6
+        done
+        echo 'healthcheck failed: http://100.56.255.15:80/' >&2
+        exit 1
 permissions:
   contents: read
