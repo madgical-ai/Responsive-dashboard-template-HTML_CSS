@@ -6,6 +6,7 @@ on:
     - completed
     branches:
     - main
+    - cicd-ai-*
   workflow_dispatch:
     inputs:
       image_tag:
@@ -15,6 +16,7 @@ on:
 concurrency:
   group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
   cancel-in-progress: false
+name: CD
 jobs:
   deploy:
     timeout-minutes: 30
@@ -31,15 +33,6 @@ jobs:
         path: deploy-contract
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ secrets.GITHUB_TOKEN }}
-    - name: Resolve image from contract
-      id: contract
-      run: |
-        set -euo pipefail
-        reg="$(jq -r '.producer.registry // empty' deploy-contract/contract.json)"
-        img="$(jq -r '.producer.image // empty' deploy-contract/contract.json)"
-        dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
-        test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
-        echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
     - name: Verify deploy contract digest
       run: |
         set -euo pipefail
@@ -53,15 +46,15 @@ jobs:
     - name: Deploy image via SSM
       run: |
         set -euo pipefail
-        instance_id="i-03d2d7aa5db410f34"
-        repo_url="https://github.com/${{ github.repository }}.git"
-        token="${{ secrets.GHCR_TOKEN }}"
-        params="$(jq -nc --arg repo "$repo_url" --arg token "$token" '{commands:[    "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; fi; systemctl enable --now docker; fi",
-        ("rm -rf /opt/app && git clone " + $repo + " /opt/app"),("cd /opt/app && docker build -t ${{ steps.contract.outputs.image }} ."),("docker rm -f my-app || true"),("docker run -d --name my-app -p 80:8080 ${{ steps.contract.outputs.image }}"),("docker ps --filter name=my-app")]}')"
+        img="$(jq -r '.producer.registry + "/" + .producer.image + "@" + .producer.digest' deploy-contract/contract.json)"
+        case "$img" in */@*|*@) echo "missing image ref: $img" >&2; exit 1;; esac
+        instance_id="${EC2_INSTANCE_IDS%%,*}"
+        params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[    "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; fi; systemctl enable --now docker; fi",
+        ("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker rm -f my-app || true"),("docker run -d --name my-app --restart always -p 80:8080 " + $img),("docker ps --filter name=my-app")]}')"
         cmd_id="$(aws ssm send-command \
           --instance-ids "$instance_id" \
           --document-name "AWS-RunShellScript" \
-          --comment "Deploy my-app" \
+          --comment "Deploy $img" \
           --parameters "$params" \
           --query "Command.CommandId" --output text)"
         aws ssm wait command-executed --command-id "$cmd_id" --instance-id "$instance_id"
