@@ -54,7 +54,7 @@ jobs:
         dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
         img="${reg}/${repo_img}@${dig}"
         case "$img" in */@*|*@) echo "missing image ref: $img" >&2; exit 1;; esac
-        params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[("if ! command -v docker >/dev/null 2>&1; then (dnf install -y docker || yum install -y docker || (apt-get update && apt-get install -y docker.io)); fi"),("systemctl enable --now docker || service docker start"),("for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done"),("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker rm -f app-staging || true"),("docker run -d --name app-staging " + $img),("sleep 2 && docker ps --filter name=app-staging")]}')"
+        params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[("if ! command -v docker >/dev/null 2>&1; then (dnf install -y docker || yum install -y docker || (apt-get update && apt-get install -y docker.io)); fi"),("systemctl enable --now docker || service docker start"),("for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done"),("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker rm -f app-staging || true"),("docker run -d --name app-staging " + $img),("sleep 2 && docker ps --filter name=app-staging")]}') "
         cmd_id="$(aws ssm send-command \
           --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
           --region "${{ secrets.AWS_REGION }}" \
@@ -99,7 +99,7 @@ jobs:
         fi
         dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
         img="${reg}/${repo_img}@${dig}"
-        params="$(jq -nc --arg img "$img" '{commands:[("prev=$(docker inspect --format={{.Config.Image}} app 2>/dev/null || true); if [ -n \"$prev\" ]; then docker tag \"$prev\" app:previous || true; fi"),("docker rm -f app-staging app || true"),("docker run -d --name app --restart unless-stopped -p 80:80 " + $img),("docker image prune -f || true"),("docker ps --filter name=app")]}')"
+        params="$(jq -nc --arg img "$img" '{commands:[("prev=$(docker inspect --format={{.Config.Image}} app 2>/dev/null || true); if [ -n \"$prev\" ]; then docker tag \"$prev\" app:previous || true; fi"),("docker rm -f app-staging app || true"),("docker run -d --name app --restart unless-stopped -p 80:80 " + $img),("docker image prune -f || true"),("docker ps --filter name=app")]}') "
         cmd_id="$(aws ssm send-command \
           --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
           --region "${{ secrets.AWS_REGION }}" \
@@ -167,13 +167,26 @@ jobs:
     needs: deploy
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
     steps:
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
     - name: Post-deploy healthcheck
       run: |
         set -euo pipefail
-        for i in $(seq 1 10); do
-          curl -fsS 'http://100.62.80.106:80/' && exit 0
-          sleep 6
-        done
-        echo 'healthcheck failed: http://100.62.80.106:80/' >&2
-        exit 1
+        params='{"commands":["for i in $(seq 1 10); do curl -fsS http://localhost:80/ && exit 0; sleep 6; done; echo 'healthcheck failed: http://localhost:80/' >&2; exit 1"]}'
+        cmd_id="$(aws ssm send-command \
+          --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
+          --region "${{ secrets.AWS_REGION }}" \
+          --document-name "AWS-RunShellScript" \
+          --comment "Post-deploy healthcheck" \
+          --parameters "$params" \
+          --query "Command.CommandId" --output text)"
+        if ! aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"; then
+          aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}" --query '[Status,StandardOutputContent,StandardErrorContent]' --output text || true
+          exit 1
+        fi
