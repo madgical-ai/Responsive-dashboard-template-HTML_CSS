@@ -1,3 +1,4 @@
+# template: cd-ec2-ssm@2.0.0
 on:
   workflow_run:
     workflows: [CI]
@@ -61,8 +62,6 @@ jobs:
           --comment "Staging canary deploy" \
           --parameters "$params" \
           --query "Command.CommandId" --output text)"
-        # Capture SSM output immediately to surface real errors
-        aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}" --query '[Status,StandardOutputContent,StandardErrorContent]' --output text || true
         if ! aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"; then
           aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}" --query '[Status,StandardOutputContent,StandardErrorContent]' --output text || true
           exit 1
