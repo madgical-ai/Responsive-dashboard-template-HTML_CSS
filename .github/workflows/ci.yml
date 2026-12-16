@@ -21,6 +21,8 @@ env:
   ECS_CLUSTER_NAME: responsive-dashbo-ecs-cluster-b48f6c
   ECS_SERVICE_NAME: responsive-dashbo-service-b48f6c
   ECS_TASK_FAMILY: responsive-dashbo-task-b48f6c
+  HOST_PORT: 80
+  CONTAINER_PORT: 80
 jobs:
   validate:
     name: Validate (lint & type-check)
@@ -182,6 +184,8 @@ jobs:
         task-definition: task-definition.json
         container-name: ${{ secrets.CONTAINER_NAME }}
         image: ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
+        container-port: ${{ env.CONTAINER_PORT }}
+        host-port: ${{ env.HOST_PORT }}
     - name: Execute deploy_staging
       uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
@@ -241,6 +245,8 @@ jobs:
         task-definition: task-definition.json
         container-name: ${{ secrets.CONTAINER_NAME }}
         image: ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
+        container-port: ${{ env.CONTAINER_PORT }}
+        host-port: ${{ env.HOST_PORT }}
     - name: Execute deploy_production
       uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
