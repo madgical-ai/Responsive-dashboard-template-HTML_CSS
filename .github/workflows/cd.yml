@@ -1,4 +1,3 @@
-# template: cd-ec2-ssm@2.0.0
 on:
   workflow_run:
     workflows: [CI]
@@ -54,7 +53,19 @@ jobs:
         dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
         img="${reg}/${repo_img}@${dig}"
         case "$img" in */@*|*@) echo "missing image ref: $img" >&2; exit 1;; esac
-        params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[("if ! command -v docker >/dev/null 2>&1; then (dnf install -y docker || yum install -y docker || (apt-get update && apt-get install -y docker.io)); fi"),("systemctl enable --now docker || service docker start"),("for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done"),("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker rm -f app-staging || true"),("docker run -d --name app-staging " + $img),("sleep 2 && docker ps --filter name=app-staging")]}') "
+        params="$(jq -nc \
+          --arg img "$img" \
+          --arg u "${{ secrets.GHCR_USER }}" \
+          --arg p "${{ secrets.GHCR_TOKEN }}" \
+          --arg c1 'if ! command -v docker >/dev/null 2>&1; then (dnf install -y docker || yum install -y docker || (apt-get update && apt-get install -y docker.io)); fi' \
+          --arg c2 'systemctl enable --now docker || service docker start' \
+          --arg c3 'for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done' \
+          --arg c4 'echo "$p" | docker login ghcr.io -u "$u" --password-stdin' \
+          --arg c5 'docker pull "$img"' \
+          --arg c6 'docker rm -f app-staging || true' \
+          --arg c7 'docker run -d --name app-staging "$img"' \
+          --arg c8 'sleep 2 && docker ps --filter name=app-staging' \
+          '{commands: [($c1 | @sh), ($c2 | @sh), ($c3 | @sh), ($c4 | @sh), ($c5 | @sh), ($c6 | @sh), ($c7 | @sh), ($c8 | @sh)]}') "
         cmd_id="$(aws ssm send-command \
           --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
           --region "${{ secrets.AWS_REGION }}" \
@@ -99,7 +110,7 @@ jobs:
         fi
         dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
         img="${reg}/${repo_img}@${dig}"
-        params="$(jq -nc --arg img "$img" '{commands:[("prev=$(docker inspect --format={{.Config.Image}} app 2>/dev/null || true); if [ -n \"$prev\" ]; then docker tag \"$prev\" app:previous || true; fi"),("docker rm -f app-staging app || true"),("docker run -d --name app --restart unless-stopped -p 80:80 " + $img),("docker image prune -f || true"),("docker ps --filter name=app")]}') "
+        params="$(jq -nc --arg img "$img" '{commands:[("prev=$(docker inspect --format={{.Config.Image}} app 2>/dev/null || true); if [ -n \"$prev\" ]; then docker tag \"$prev\" app:previous || true; fi"),("docker rm -f app-staging app || true"),("docker run -d --name app --restart unless-stopped -p 80:80 " + $img),("docker image prune -f || true"),("docker ps --filter name=app")]}')"
         cmd_id="$(aws ssm send-command \
           --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
           --region "${{ secrets.AWS_REGION }}" \
