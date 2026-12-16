@@ -178,7 +178,7 @@ jobs:
     - name: Post-deploy healthcheck
       run: |
         set -euo pipefail
-        params='{"commands":["docker ps --filter name=app","curl -fsS http://localhost:80/ --max-time 5"]}'
+        params='{"commands":["for i in $(seq 1 10); do (curl -fsS 'http://localhost:80/' --max-time 5) && exit 0; sleep 6; done; echo 'healthcheck failed: http://localhost:80/' >&2; exit 1"]}'
         cmd_id="$(aws ssm send-command \
           --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
           --region "${{ secrets.AWS_REGION }}" \
