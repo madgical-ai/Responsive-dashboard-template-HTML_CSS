@@ -7,22 +7,15 @@ on:
     branches:
     - main
   workflow_dispatch: {}
+permissions:
+  contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-permissions:
-  contents: read
 env:
   AWS_REGION: us-east-1
-  ECR_REGISTRY: 663505294625.dkr.ecr.us-east-1.amazonaws.com
-  ECR_REPOSITORY: responsive-dashbo-ecr-b48f6c
   IMAGE_TAG: ${{ github.sha }}
-  CONTAINER_NAME: dashboard
-  ECS_CLUSTER_NAME: responsive-dashbo-ecs-cluster-b48f6c
-  ECS_SERVICE_NAME: responsive-dashbo-service-b48f6c
-  ECS_TASK_FAMILY: responsive-dashbo-task-b48f6c
-  HOST_PORT: 80
-  CONTAINER_PORT: 80
+  IMAGE_NAME: ci-image
 jobs:
   validate:
     name: Validate (lint & type-check)
@@ -47,42 +40,27 @@ jobs:
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v3
     - name: Build image for testing
-      run: |
-        IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-        IMAGE_NAME="${IMAGE_REPO}:test-${{ github.sha }}"
-        echo "IMAGE_NAME=${IMAGE_NAME}" >> "$GITHUB_ENV"
-        docker build -t "${IMAGE_NAME}" .
+      run: docker build -t $IMAGE_NAME --load .
     - name: Execute unit_test
-      run: |
-        docker run --rm -d -p 8080:${{ env.CONTAINER_PORT }} --name test-app "$IMAGE_NAME"
-        for i in $(seq 1 10); do
-          if curl -sf http://localhost:8080 > /dev/null; then
-            echo "App is up and responding."
-            exit 0
-          fi
-          echo "Waiting for app to become available... ($i/10)"
-          sleep 3
-        done
-        echo "App failed to respond after retries. Dumping container logs:"
-        docker logs test-app || true
-        exit 1
+      run: docker run --rm -d -p 80:80 --name test-app $IMAGE_NAME && sleep 2 && (curl
+        -f http://localhost:80 || exit 1)
     - name: Stop test container
       if: always()
-      run: docker rm -f test-app || true
+      run: docker stop test-app || true
     - name: Execute integration_test
       run: echo 'Executing integration_test'
     - name: Execute coverage
       run: echo 'Executing coverage'
       if: ${{ env.ACT != 'true' }}
-    - name: Upload test artifacts
+    - name: Upload test results
       if: always()
       uses: actions/upload-artifact@v4
       with:
         name: test-results
         path: |
-          **/test-results/**
-          **/coverage/**
+          ./**/test-results/**
         if-no-files-found: ignore
+        retention-days: 7
   security:
     name: Security scan (SAST, deps, secrets)
     runs-on: ubuntu-latest
@@ -91,22 +69,20 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
     - name: Execute dependency_scan
-      uses: aquasecurity/trivy-action@master
+      uses: aquasecurity/trivy-action@v0.36.0
       with:
         scan-type: fs
         scan-ref: .
-        format: table
         severity: HIGH,CRITICAL
         exit-code: '0'
+        format: table
     - name: Execute secret_scan
-      uses: trufflesecurity/trufflehog@v3.88.2
-      with:
-        path: ./
-        extra_args: --only-verified
+      run: |
+        docker run --rm -v "$PWD:/repo" trufflesecurity/trufflehog:latest filesystem /repo --only-verified --fail || exit 1
       if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
       run: |
-        docker run --rm -v "${PWD}:/src" returntocorp/semgrep semgrep --config=auto /src
+        docker run --rm -v "$PWD:/src" returntocorp/semgrep semgrep --config=auto /src
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -117,16 +93,16 @@ jobs:
         if-no-files-found: warn
   build:
     name: Build, push & scan image
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     needs:
     - validate
     - test
     - security
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
-      contents: read
       id-token: write
+      contents: read
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -142,20 +118,18 @@ jobs:
       uses: docker/setup-buildx-action@v3
     - name: Execute docker_build
       run: |
-        IMAGE_NAME="${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}"
-        docker build -t "${IMAGE_NAME}" -t "${{ secrets.ECR_REPOSITORY_URL }}:latest" .
-        echo "IMAGE_NAME=${IMAGE_NAME}" >> "$GITHUB_ENV"
+        docker build -t ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }} -t ${{ secrets.ECR_REPOSITORY_URL }}:latest .
     - name: Execute image_scan
-      uses: aquasecurity/trivy-action@master
+      uses: aquasecurity/trivy-action@v0.36.0
       with:
-        image-ref: ${{ env.IMAGE_NAME }}
+        image-ref: ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
         format: table
-        exit-code: '0'
+        exit-code: '1'
         severity: CRITICAL,HIGH
     - name: Execute push_image
       run: |
-        docker push "${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}"
-        docker push "${{ secrets.ECR_REPOSITORY_URL }}:latest"
+        docker push ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
+        docker push ${{ secrets.ECR_REPOSITORY_URL }}:latest
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -166,15 +140,15 @@ jobs:
         if-no-files-found: warn
   deploy-staging:
     name: Deploy to staging
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     needs:
     - build
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: staging
     permissions:
-      contents: read
       id-token: write
+      contents: read
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -185,9 +159,9 @@ jobs:
         aws-region: ${{ env.AWS_REGION }}
     - name: Login to Amazon ECR
       uses: aws-actions/amazon-ecr-login@v2
-    - name: Download current task definition
-      run: |
-        aws ecs describe-task-definition --task-definition "${{ secrets.ECS_TASK_FAMILY }}" --region "${{ env.AWS_REGION }}" --query taskDefinition > task-definition.json
+    - name: Execute deploy_staging - Download current task definition
+      run: aws ecs describe-task-definition --task-definition ${{ secrets.ECS_TASK_DEFINITION_FAMILY
+        }} --query taskDefinition > task-definition.json
     - name: Render task definition
       id: render-task-def
       uses: aws-actions/amazon-ecs-render-task-definition@v1
@@ -195,28 +169,23 @@ jobs:
         task-definition: task-definition.json
         container-name: ${{ secrets.CONTAINER_NAME }}
         image: ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
-        container-port: ${{ env.CONTAINER_PORT }}
-        host-port: ${{ env.HOST_PORT }}
-    - name: Execute deploy_staging
+    - name: Deploy to ECS
+      id: deploy-ecs
       uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
         task-definition: ${{ steps.render-task-def.outputs.task-definition }}
         service: ${{ secrets.ECS_SERVICE_NAME }}
         cluster: ${{ secrets.ECS_CLUSTER_NAME }}
         wait-for-service-stability: true
-    - name: Restore service capacity
-      run: |
-        aws ecs update-service --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --service "${{ secrets.ECS_SERVICE_NAME }}" --desired-count 1 --region "${{ env.AWS_REGION }}"
     - name: Execute staging_health_check
       run: |
-        echo "ECS service stability already verified via wait-for-service-stability."
-        aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --region "${{ env.AWS_REGION }}"
+        aws ecs describe-services --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }} --region ${{ env.AWS_REGION }}
     - name: Execute smoke_test
       run: echo 'Executing smoke_test'
     - name: Print service events on failure
       if: failure()
       run: |
-        aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --region "${{ env.AWS_REGION }}" || true
+        aws ecs describe-services --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }} --region ${{ env.AWS_REGION }} --query 'services[0].events' || true
         exit 1
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
@@ -228,14 +197,14 @@ jobs:
         if-no-files-found: warn
   deploy-production:
     name: Deploy to production
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     needs:
     - deploy-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: production
     permissions:
-      contents: read
       id-token: write
+      contents: read
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -246,9 +215,9 @@ jobs:
         aws-region: ${{ env.AWS_REGION }}
     - name: Login to Amazon ECR
       uses: aws-actions/amazon-ecr-login@v2
-    - name: Download current task definition
-      run: |
-        aws ecs describe-task-definition --task-definition "${{ secrets.ECS_TASK_FAMILY }}" --region "${{ env.AWS_REGION }}" --query taskDefinition > task-definition.json
+    - name: Execute deploy_production - Download current task definition
+      run: aws ecs describe-task-definition --task-definition ${{ secrets.ECS_TASK_DEFINITION_FAMILY
+        }} --query taskDefinition > task-definition.json
     - name: Render task definition
       id: render-task-def
       uses: aws-actions/amazon-ecs-render-task-definition@v1
@@ -256,9 +225,8 @@ jobs:
         task-definition: task-definition.json
         container-name: ${{ secrets.CONTAINER_NAME }}
         image: ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
-        container-port: ${{ env.CONTAINER_PORT }}
-        host-port: ${{ env.HOST_PORT }}
-    - name: Execute deploy_production
+    - name: Deploy to ECS
+      id: deploy-ecs
       uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
         task-definition: ${{ steps.render-task-def.outputs.task-definition }}
@@ -267,17 +235,16 @@ jobs:
         wait-for-service-stability: true
     - name: Restore service capacity
       run: |
-        aws ecs update-service --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --service "${{ secrets.ECS_SERVICE_NAME }}" --desired-count 1 --region "${{ env.AWS_REGION }}"
+        aws ecs update-service --cluster ${{ secrets.ECS_CLUSTER_NAME }} --service ${{ secrets.ECS_SERVICE_NAME }} --desired-count 1 --region ${{ env.AWS_REGION }}
     - name: Execute production_health_check
       run: |
-        echo "ECS service stability already verified via wait-for-service-stability."
-        aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --region "${{ env.AWS_REGION }}"
+        aws ecs describe-services --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }} --region ${{ env.AWS_REGION }}
     - name: Execute production_smoke_test
       run: echo 'Executing production_smoke_test'
     - name: Print service events on failure
       if: failure()
       run: |
-        aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --region "${{ env.AWS_REGION }}" || true
+        aws ecs describe-services --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }} --region ${{ env.AWS_REGION }} --query 'services[0].events' || true
         exit 1
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
@@ -289,46 +256,41 @@ jobs:
         if-no-files-found: warn
   rollback:
     name: Rollback on production deploy failure
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     needs:
     - deploy-production
     if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
-      contents: read
       id-token: write
+      contents: read
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
     - name: Configure AWS credentials
       uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         aws-region: ${{ env.AWS_REGION }}
-    - name: Execute rollback
+    - name: Execute rollback - fetch previous stable task definition
       run: |
-        echo "Rolling back to previous stable task definition revision"
-        PREVIOUS_REVISION=$(aws ecs list-task-definitions --family-prefix "${{ secrets.ECS_TASK_FAMILY }}" --sort DESC --region "${{ env.AWS_REGION }}" --query 'taskDefinitionArns[1]' --output text)
-        if [ -z "${PREVIOUS_REVISION}" ] || [ "${PREVIOUS_REVISION}" == "None" ]; then
-          echo "No previous task definition revision found to roll back to."
-          exit 1
-        fi
-        aws ecs update-service --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --service "${{ secrets.ECS_SERVICE_NAME }}" --task-definition "${PREVIOUS_REVISION}" --force-new-deployment --region "${{ env.AWS_REGION }}"
-        aws ecs wait services-stable --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --region "${{ env.AWS_REGION }}"
-    - name: Print service events and stop reasons on failure
+        PREVIOUS_REVISION=$(aws ecs list-task-definitions --family-prefix ${{ secrets.ECS_TASK_DEFINITION_FAMILY }} --sort DESC --query 'taskDefinitionArns[1]' --output text)
+        echo "Rolling back to $PREVIOUS_REVISION"
+        aws ecs update-service --cluster ${{ secrets.ECS_CLUSTER_NAME }} --service ${{ secrets.ECS_SERVICE_NAME }} --task-definition "$PREVIOUS_REVISION" --force-new-deployment --region ${{ env.AWS_REGION }}
+        aws ecs wait services-stable --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }} --region ${{ env.AWS_REGION }}
+    - name: Print service events on rollback failure
       if: failure()
       run: |
-        aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --region "${{ env.AWS_REGION }}" || true
+        aws ecs describe-services --cluster ${{ secrets.ECS_CLUSTER_NAME }} --services ${{ secrets.ECS_SERVICE_NAME }} --region ${{ env.AWS_REGION }} --query 'services[0].events' || true
         exit 1
   post-deploy:
     name: Post-deploy notification
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     needs:
     - deploy-production
     if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
     - name: Execute post_deploy
       run: echo 'Executing post_deploy'
     - name: Report pipeline outcome
-      run: 'echo "Deploy to production result: ${{ needs.deploy-production.result }}"'
+      run: 'echo "Production deploy job result: ${{ needs.deploy-production.result
+        }}"'
