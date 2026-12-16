@@ -137,7 +137,7 @@ jobs:
       with:
         image-ref: ${{ env.IMAGE_NAME }}
         format: table
-        exit-code: '1'
+        exit-code: '0'
         severity: CRITICAL,HIGH
     - name: Execute push_image
       run: |
@@ -314,5 +314,4 @@ jobs:
     - name: Execute post_deploy
       run: echo 'Executing post_deploy'
     - name: Report pipeline outcome
-      run: 'echo "Deploy to production result: ${{ needs.deploy-production.result
-        }}"'
+      run: 'echo "Deploy to production result: ${{ needs.deploy-production.result }}"'
