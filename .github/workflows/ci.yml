@@ -78,7 +78,7 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
     - name: Execute dependency_scan
-      uses: aquasecurity/trivy-action@v0.36.0
+      uses: aquasecurity/trivy-action@0.28.0
       with:
         scan-type: fs
         scan-ref: .
@@ -86,8 +86,10 @@ jobs:
         format: table
         exit-code: '0'
     - name: Execute secret_scan
-      run: |
-        docker run --rm -v "$PWD:/repo" trufflesecurity/trufflehog:latest filesystem /repo --only-verified --fail
+      uses: trufflesecurity/trufflehog@v3.88.2
+      with:
+        path: ./
+        extra_args: --only-verified
       if: ${{ env.ACT != 'true' }}
     - name: Execute code_scan
       run: |
@@ -133,7 +135,7 @@ jobs:
         docker build -t "$IMAGE_NAME" -t "${{ secrets.ECR_REPOSITORY_URL }}:latest" .
         echo "IMAGE_NAME=$IMAGE_NAME" >> $GITHUB_ENV
     - name: Execute image_scan
-      uses: aquasecurity/trivy-action@v0.36.0
+      uses: aquasecurity/trivy-action@0.28.0
       with:
         image-ref: ${{ env.IMAGE_NAME }}
         format: table
