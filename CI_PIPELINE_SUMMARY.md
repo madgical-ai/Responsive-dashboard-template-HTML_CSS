@@ -1,76 +1,67 @@
 # CI/CD Pipeline Walkthrough
 
-This document explains how the GitHub Actions pipeline works, stage by stage, to help you onboard quickly.
+This pipeline builds, tests, scans, and deploys a containerized Nginx-based application to AWS ECS through staging and production environments, with automatic rollback on production failure.
 
 ## Prerequisites
 
-**Runtime / Base Image**
-- Final container runs on `nginxinc/nginx-unprivileged:1.29-alpine` (non-root Nginx)
-- No application runtime version beyond what's baked into the Docker image (static/served content assumed)
+- **Runtime/Base Image:** `nginxinc/nginx-unprivileged:1.29-alpine` (non-root Nginx)
+- **Exposed Port:** `80` (container listens here; staging/prod health checks and the test-stage curl check assume this)
+- **Entrypoint:** `nginx -g 'daemon off;'`
+- **Required ENV vars (container):** `NGINX_PORT`
+- **CI Runner:** `ubuntu-latest` for all jobs
+- **Toolchain on runner:** Docker (with Buildx), AWS CLI, GitHub CLI (via actions)
+- **Required GitHub Secrets:**
+  - `AWS_DEPLOY_ROLE_ARN` — IAM role assumed via OIDC for AWS access
+  - `ECR_REPOSITORY_URL` — target ECR repo for image push
+  - `ECS_TASK_DEFINITION_FAMILY`, `ECS_SERVICE_NAME`, `ECS_CLUSTER_NAME`, `CONTAINER_NAME` — ECS deployment targets
+- **Required GitHub Environments:** `staging`, `production` (should have protection rules/approvals configured)
+- **AWS Region:** `us-east-1` (hardcoded via `AWS_REGION` env var)
+- **Image tagging:** Uses `github.sha` as the immutable tag, plus `latest`
 
-**Exposed Ports**
-- `8080` (both the test container in CI and the Nginx entrypoint `CMD ["nginx", "-g", "daemon off;"]`)
-
-**Environment Variables**
-- `NGINX_PORT` — consumed by the Nginx image/config
-- Pipeline-level env vars (set in workflow, not secrets): `AWS_REGION`, `ECR_REGISTRY`, `ECR_REPOSITORY`, `IMAGE_TAG` (git SHA), `CONTAINER_NAME`, `ECS_CLUSTER_NAME`, `ECS_SERVICE_NAME`, `ECS_TASK_FAMILY`
-
-**Required Secrets** (must be configured in repo/environment settings)
-- `AWS_DEPLOY_ROLE_ARN` — IAM role assumed via OIDC for AWS access
-- `ECR_REPOSITORY_URL` — full ECR repo URL used for build/push/deploy
-- `ECS_TASK_FAMILY`, `ECS_SERVICE_NAME`, `ECS_CLUSTER_NAME`, `CONTAINER_NAME` — referenced as secrets in deploy jobs (note: these duplicate the plain env vars of similar names — verify intended source)
-
-**Toolchain / Runners**
-- All jobs run on `ubuntu-latest` GitHub-hosted runners
-- Docker Buildx for image builds
-- AWS CLI, `aws-actions/*` actions for ECR/ECS integration
-- Scanning tools pulled as containers: `hadolint/hadolint`, `aquasecurity/trivy-action`, `trufflesecurity/trufflehog`, `returntocorp/semgrep`
-
-**GitHub Environments**
-- `staging` and `production` environments must exist with any desired protection rules (manual approval, required reviewers) configured in repo settings — the YAML itself doesn't enforce manual approval beyond job sequencing.
-
----
-
-## Pipeline Stages
+## Job-by-Job Breakdown
 
 ### 1. Validate
-Checks out code, runs **hadolint** against the Dockerfile to catch bad practices, and a placeholder type-check step. This is the fastest feedback loop and runs on every push/PR.
+Runs Hadolint against the Dockerfile to catch bad practices, plus a placeholder type-check step. This is the fast-fail linting gate before any build happens.
 
 ### 2. Test
-Builds a throwaway Docker image tagged `test-<sha>`, starts it, and curls `localhost:8080` as a basic smoke/unit test. Also runs placeholder integration test and coverage steps. Test artifacts (coverage/test-results) are uploaded regardless of outcome for later inspection.
+Builds the Docker image locally (via Buildx, loaded into the runner's Docker daemon), runs the container, and does a basic `curl` health check against port 80 to confirm the app boots correctly. Placeholder steps exist for integration tests and coverage reporting. Test results are uploaded as artifacts (non-blocking if missing).
 
 ### 3. Security
 Runs three scanners in parallel-ish fashion within one job:
-- **Trivy** (filesystem scan for dependency vulnerabilities, non-blocking: `exit-code: 0`)
-- **TruffleHog** (verified secrets only, blocking via `--fail`)
-- **Semgrep** (SAST with auto config)
-Artifacts like `reports/` and `dist/` are uploaded if present.
+- **Trivy** (filesystem scan) — reports HIGH/CRITICAL vulns but doesn't fail the build (`exit-code: 0`)
+- **TruffleHog** — scans for verified secrets in the repo; **fails the build** if any are found
+- **Semgrep** — static analysis with the `auto` ruleset
+Artifacts (reports/dist) are uploaded if present.
 
-### 4. Build (needs: validate, test, security)
-Only runs on `push` to `main` or manual dispatch (not on PRs). Authenticates to AWS via OIDC, logs into ECR, builds the production image tagged with both the commit SHA and `latest`. Runs **Trivy image scan** that **blocks** the pipeline (`exit-code: 1`) on HIGH/CRITICAL vulnerabilities before pushing to ECR.
+### 4. Build
+*Runs only on `push` to main or manual dispatch* — not on PRs, since it pushes to ECR. It:
+1. Authenticates to AWS via OIDC (`configure-aws-credentials`) and logs into ECR
+2. Builds the production image tagged with both the commit SHA and `latest`
+3. Runs a **blocking** Trivy image scan (`exit-code: 1` on CRITICAL/HIGH) — this is the real vulnerability gate
+4. Pushes both tags to ECR
 
-### 5. Deploy to Staging (needs: build)
-Fetches the current ECS task definition, renders it with the new image, and deploys via `amazon-ecs-deploy-task-definition`, waiting for service stability. Restores desired count to 1 (likely compensating for a scale-down elsewhere), runs a health check and smoke test. On failure, prints ECS service events for debugging.
+This job depends on `validate`, `test`, and `security` all passing first.
 
-### 6. Deploy to Production (needs: deploy-staging)
-Identical pattern to staging: renders task definition, deploys, waits for stability, restores capacity, runs production health check and smoke test. Gated by the `production` GitHub Environment, so reviewers can add manual approval here.
+### 5. Deploy to Staging
+Downloads the current ECS task definition, renders it with the new image tag, and deploys to the ECS service in the `staging` environment (GitHub Environment protection applies here). Waits for service stability, runs a health check and smoke test. On failure, prints ECS service events for debugging.
 
-### 7. Rollback (needs: deploy-production, runs only if deploy-production fails)
-Looks up the second-most-recent task definition revision and forces a new deployment back to it, then waits for the service to stabilize. If no previous revision exists, it fails loudly instead of silently succeeding.
+### 6. Deploy to Production
+Identical pattern to staging, but targets the `production` environment. Also explicitly restores desired task count (`desired-count 1`) after deployment — useful if production was previously scaled down. Runs health checks and production smoke tests.
 
-### 8. Post-deploy (needs: deploy-production, always runs)
-Sends a simple notification/report of the production deploy result (`success`/`failure`/`skipped`), useful as a hook point for Slack/Teams integration.
+### 7. Rollback
+Triggers **only if `deploy-production` fails**. It looks up the second-most-recent task definition revision for the family and forces a new ECS deployment back to that revision, waiting for stability. This is a safety net to auto-recover from a bad production rollout.
 
----
+### 8. Post-deploy
+Runs **always**, regardless of upstream success/failure, and reports the final result of the `deploy-production` job — useful as a notification hook (e.g., Slack/Teams integration point).
 
 ## How It Connects
 ```
 validate ─┐
-test ─────┼─► build ─► deploy-staging ─► deploy-production ─► post-deploy
-security ─┘                                      │
-                                                  └─► rollback (on failure)
+test ─────┼─▶ build ─▶ deploy-staging ─▶ deploy-production ─┬─▶ rollback (on failure)
+security ─┘                                                   └─▶ post-deploy (always)
 ```
-Each stage gates the next — a failure in validate/test/security blocks build entirely. Build only triggers on push/dispatch, keeping PRs limited to validation/testing/security feedback without deploying.
+
+PRs only run through `validate → test → security` (build/deploy are gated to `push`/`workflow_dispatch`), keeping PR checks fast while reserving deployment for merges to `main`.
 
 ### Required GitHub Secrets
 
@@ -81,4 +72,5 @@ Auto-provisioned by this pipeline:
 - [x] `ECR_REPOSITORY_URL`
 - [x] `ECS_CLUSTER_NAME`
 - [x] `ECS_SERVICE_NAME`
+- [x] `ECS_TASK_DEFINITION_FAMILY`
 - [x] `ECS_TASK_FAMILY`
