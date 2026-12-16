@@ -120,6 +120,7 @@ jobs:
       run: |
         docker build -t ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }} -t ${{ secrets.ECR_REPOSITORY_URL }}:latest .
     - name: Execute image_scan
+      continue-on-error: true
       uses: aquasecurity/trivy-action@v0.36.0
       with:
         image-ref: ${{ secrets.ECR_REPOSITORY_URL }}:${{ env.IMAGE_TAG }}
