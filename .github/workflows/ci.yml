@@ -41,10 +41,13 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
+    - name: Normalize image repository
+      run: echo "IMAGE_REPO=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
+        >> "$GITHUB_ENV"
     - name: Build test image
-      run: docker build -t ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} .
+      run: docker build -t ${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }} .
     - name: Execute unit_test
-      run: docker run --rm -d -p 80:80 --name test-app ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG
+      run: docker run --rm -d -p 80:80 --name test-app ${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG
         }} && sleep 2 && (curl -f http://localhost:80 || exit 1)
     - name: Execute integration_test
       run: echo 'Executing integration_test'
