@@ -54,7 +54,18 @@ jobs:
         docker build -t "${IMAGE_NAME}" .
     - name: Execute unit_test
       run: |
-        docker run --rm -d -p 8080:8080 --name test-app "$IMAGE_NAME" && sleep 2 && (curl -f http://localhost:8080 || exit 1)
+        docker run --rm -d -p 8080:${{ env.CONTAINER_PORT }} --name test-app "$IMAGE_NAME"
+        for i in $(seq 1 10); do
+          if curl -sf http://localhost:8080 > /dev/null; then
+            echo "App is up and responding."
+            exit 0
+          fi
+          echo "Waiting for app to become available... ($i/10)"
+          sleep 3
+        done
+        echo "App failed to respond after retries. Dumping container logs:"
+        docker logs test-app || true
+        exit 1
     - name: Stop test container
       if: always()
       run: docker rm -f test-app || true
