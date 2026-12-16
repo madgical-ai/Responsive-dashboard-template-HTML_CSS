@@ -5,15 +5,15 @@ LABEL org.opencontainers.image.title="Responsive Dashboard Template" \
       org.opencontainers.image.licenses="MIT" \
       maintainer="AI DevOps Agent"
 
-ENV NGINX_PORT=8080 \
+ENV NGINX_PORT=80 \
     NGINX_ENTRYPOINT_QUIET_LOGS=1
 
 USER 0
 RUN apk upgrade --no-cache brotli-libs \
     && printf "%s\n" \
       'server {' \
-      '    listen       8080;' \
-      '    listen       [::]:8080;' \
+      '    listen       80;' \
+      '    listen       [::]:80;' \
       '    server_name  _;' \
       '' \
       '    root   /usr/share/nginx/html;' \
@@ -63,7 +63,7 @@ COPY --chown=101:101 imgs/ /usr/share/nginx/html/imgs/
 
 USER 101
 
-EXPOSE 8080
+EXPOSE 80
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD sh -c "wget -q -O /dev/null \"http://127.0.0.1:${NGINX_PORT}/healthz\"" || exit 1
