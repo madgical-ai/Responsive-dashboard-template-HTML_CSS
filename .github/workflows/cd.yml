@@ -1,4 +1,4 @@
-# template: cd-ecs-fargate@1.0.0
+# template: cd-ec2-ssm@1.0.0
 on:
   workflow_run:
     workflows: [CI]
@@ -23,40 +23,47 @@ jobs:
       id-token: write
     environment: production
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: deploy-contract
-          path: deploy-contract
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Resolve image from contract
-        id: contract
-        run: |
-          set -euo pipefail
-          reg="$(jq -r '.producer.registry // empty' deploy-contract/contract.json)"
-          img="$(jq -r '.producer.image // empty' deploy-contract/contract.json)"
-          dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
-          test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
-          echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
-      - name: Verify deploy contract digest
-        run: |
-          set -euo pipefail
-          digest="$(jq -r '.producer.digest' deploy-contract/contract.json)"
-          test -n "$digest" && test "$digest" != "null" || { echo 'missing digest'; exit 1; }
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ secrets.AWS_REGION }}
-      - uses: aws-actions/amazon-ecs-render-task-definition@v1
-        id: render
-        with:
-          task-definition: task-definition.json
-          container-name: app
-          image: ${{ steps.contract.outputs.image }}
-      - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
-        with:
-          task-definition: ${{ steps.render.outputs.task-definition }}
-          service: ${{ secrets.ECS_SERVICE_NAME }}
-          cluster: ${{ secrets.ECS_CLUSTER_NAME }}
-          wait-for-service-stability: true
+    - uses: actions/download-artifact@v4
+      with:
+        name: deploy-contract
+        path: deploy-contract
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Verify deploy contract digest
+      run: |
+        set -euo pipefail
+        digest="$(jq -r '.producer.digest' deploy-contract/contract.json)"
+        test -n "$digest" && test "$digest" != "null" || { echo 'missing digest'; exit 1; }
+    - uses: actions/checkout@v4
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Deploy image via SSM
+      run: |
+        set -euo pipefail
+        img="$(jq -r '.producer.registry + "/" + .producer.image + "@" + .producer.digest' deploy-contract/contract.json)"
+        case "$img" in */@*|*@) echo "missing image ref: $img" >&2; exit 1;; esac
+        instance_id="${EC2_INSTANCE_IDS%%,*}"
+        params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker rm -f app || true"),("docker run -d --name app --restart always -p 80:80 " + $img),("docker ps --filter name=app")]}')"
+        cmd_id="$(aws ssm send-command \
+          --instance-ids "$instance_id" \
+          --document-name "AWS-RunShellScript" \
+          --comment "Deploy $img" \
+          --parameters "$params" \
+          --query "Command.CommandId" --output text)"
+        aws ssm wait command-executed --command-id "$cmd_id" --instance-id "$instance_id"
+  healthcheck:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Post-deploy healthcheck
+      run: |
+        set -euo pipefail
+        for i in $(seq 1 10); do
+          curl -fsS 'http://100.62.80.106:80/' && exit 0
+          sleep 6
+        done
+        echo 'healthcheck failed: http://100.62.80.106:80/' >&2
+        exit 1
