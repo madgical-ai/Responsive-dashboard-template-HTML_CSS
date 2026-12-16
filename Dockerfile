@@ -9,6 +9,7 @@ ENV NGINX_PORT=8080 \
     NGINX_ENTRYPOINT_QUIET_LOGS=1
 
 USER 0
+# hadolint ignore=SC2016
 RUN apk upgrade --no-cache brotli-libs \
     && printf "%s\n" \
       'server {' \
@@ -66,6 +67,6 @@ USER 101
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD sh -c "wget -q -O /dev/null \"http://127.0.0.1:${NGINX_PORT}/healthz\"" || exit 1
+  CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
 
 CMD ["nginx", "-g", "daemon off;"]
