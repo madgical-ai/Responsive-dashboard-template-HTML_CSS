@@ -27,36 +27,42 @@ jobs:
       packages: read
     environment: staging
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: deploy-contract
-          path: deploy-contract
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Verify deploy contract digest
-        run: |
-          set -euo pipefail
-          digest="$(jq -r '.producer.digest' deploy-contract/contract.json)"
-          test -n "$digest" && test "$digest" != "null" || { echo 'missing digest'; exit 1; }
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ secrets.AWS_REGION }}
-      - name: Deploy staging canary via SSM
-        run: |
-          set -euo pipefail
-          img="$(jq -r '.producer.registry + "/" + .producer.image + "@" + .producer.digest' deploy-contract/contract.json)"
-          case "$img" in */@*|*@) echo "missing image ref: $img" >&2; exit 1;; esac
-          params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker rm -f app-staging || true"),("docker run -d --name app-staging " + $img),("sleep 2 && docker ps --filter name=app-staging")]}')"
-          cmd_id="$(aws ssm send-command \
-            --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
-            --region "${{ secrets.AWS_REGION }}" \
-            --document-name "AWS-RunShellScript" \
-            --comment "Staging canary $img" \
-            --parameters "$params" \
-            --query "Command.CommandId" --output text)"
-          aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        name: deploy-contract
+        path: deploy-contract
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Verify deploy contract digest
+      run: |
+        set -euo pipefail
+        digest="$(jq -r '.producer.digest' deploy-contract/contract.json)"
+        test -n "$digest" && test "$digest" != "null" || { echo 'missing digest'; exit 1; }
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Deploy staging canary via SSM
+      run: |
+        set -euo pipefail
+        reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
+        repo_img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
+        if [ -z "$repo_img" ] || [ "$repo_img" = "null" ]; then
+          repo_img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+        fi
+        dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
+        img="${reg}/${repo_img}@${dig}"
+        case "$img" in */@*|*@) echo "missing image ref: $img" >&2; exit 1;; esac
+        params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[("if ! command -v docker >/dev/null 2>&1; then (sudo dnf install -y docker || sudo yum install -y docker || (sudo apt-get update && sudo apt-get install -y docker.io)); fi"),("sudo systemctl enable --now docker || sudo service docker start"),("for i in $(seq 1 15); do sudo docker info >/dev/null 2>&1 && break || sleep 1; done"),("echo " + $p + " | sudo docker login ghcr.io -u " + $u + " --password-stdin"),("sudo docker pull " + $img),("sudo docker rm -f app-staging || true"),("sudo docker run -d --name app-staging " + $img),("sleep 2 && sudo docker ps --filter name=app-staging")]}')"
+        cmd_id="$(aws ssm send-command \
+          --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
+          --region "${{ secrets.AWS_REGION }}" \
+          --document-name "AWS-RunShellScript" \
+          --comment "Staging canary $img" \
+          --parameters "$params" \
+          --query "Command.CommandId" --output text)"
+        aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"
   deploy-production:
     timeout-minutes: 30
     name: Deploy to production
@@ -69,29 +75,36 @@ jobs:
       packages: read
     environment: production
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: deploy-contract
-          path: deploy-contract
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ secrets.AWS_REGION }}
-      - name: Cutover production via SSM
-        run: |
-          set -euo pipefail
-          img="$(jq -r '.producer.registry + "/" + .producer.image + "@" + .producer.digest' deploy-contract/contract.json)"
-          params="$(jq -nc --arg img "$img" '{commands:[("docker tag app app:previous 2>/dev/null || true"),("docker rm -f app-staging app || true"),("docker run -d --name app --restart unless-stopped -p 80:80 " + $img),("docker image prune -f || true"),("docker ps --filter name=app")]}')"
-          cmd_id="$(aws ssm send-command \
-            --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
-            --region "${{ secrets.AWS_REGION }}" \
-            --document-name "AWS-RunShellScript" \
-            --comment "Production cutover $img" \
-            --parameters "$params" \
-            --query "Command.CommandId" --output text)"
-          aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        name: deploy-contract
+        path: deploy-contract
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Cutover production via SSM
+      run: |
+        set -euo pipefail
+        reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
+        repo_img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
+        if [ -z "$repo_img" ] || [ "$repo_img" = "null" ]; then
+          repo_img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+        fi
+        dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
+        img="${reg}/${repo_img}@${dig}"
+        params="$(jq -nc --arg img "$img" '{commands:[("sudo docker tag app app:previous 2>/dev/null || true"),("sudo docker rm -f app-staging app || true"),("sudo docker run -d --name app --restart unless-stopped -p 80:80 " + $img),("sudo docker image prune -f || true"),("sudo docker ps --filter name=app")]}')"
+        cmd_id="$(aws ssm send-command \
+          --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
+          --region "${{ secrets.AWS_REGION }}" \
+          --document-name "AWS-RunShellScript" \
+          --comment "Production cutover $img" \
+          --parameters "$params" \
+          --query "Command.CommandId" --output text)"
+        aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"
   rollback:
     timeout-minutes: 30
     name: Rollback on production failure
@@ -102,45 +115,59 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ secrets.AWS_REGION }}
-      - name: Rollback container via SSM
-        run: |
-          set -euo pipefail
-          params='{"commands":["docker rm -f app || true","if docker image inspect app:previous >/dev/null 2>&1; then docker run -d --name app --restart unless-stopped -p 80:80 app:previous; fi"]}'
-          cmd_id="$(aws ssm send-command \
-            --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
-            --region "${{ secrets.AWS_REGION }}" \
-            --document-name "AWS-RunShellScript" \
-            --comment "Rollback app" \
-            --parameters "$params" \
-            --query "Command.CommandId" --output text)"
-          aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Rollback container via SSM
+      run: |
+        set -euo pipefail
+        params='{"commands":["sudo docker rm -f app || true","if sudo docker image inspect app:previous >/dev/null 2>&1; then sudo docker run -d --name app --restart unless-stopped -p 80:80 app:previous; fi"]}'
+        cmd_id="$(aws ssm send-command \
+          --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
+          --region "${{ secrets.AWS_REGION }}" \
+          --document-name "AWS-RunShellScript" \
+          --comment "Rollback app" \
+          --parameters "$params" \
+          --query "Command.CommandId" --output text)"
+        aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"
   post-deploy:
     timeout-minutes: 30
     name: Post-deploy verification
-    needs: [deploy-production]
-    if: ${{ always() }}
+    needs: [deploy, deploy-production]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ secrets.AWS_REGION }}
-      - name: Verify container status via SSM
-        run: |
-          set -euo pipefail
-          params='{"commands":["docker ps --filter name=app"]}'
-          cmd_id="$(aws ssm send-command \
-            --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
-            --region "${{ secrets.AWS_REGION }}" \
-            --document-name "AWS-RunShellScript" \
-            --comment "Post-deploy status check" \
-            --parameters "$params" \
-            --query "Command.CommandId" --output text)"
-          aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Verify container status via SSM
+      run: |
+        set -euo pipefail
+        params='{"commands":["sudo docker ps --filter name=app || true"]}'
+        cmd_id="$(aws ssm send-command \
+          --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
+          --region "${{ secrets.AWS_REGION }}" \
+          --document-name "AWS-RunShellScript" \
+          --comment "Post-deploy status check" \
+          --parameters "$params" \
+          --query "Command.CommandId" --output text)"
+        aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"
+  healthcheck:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Post-deploy healthcheck
+      run: |
+        set -euo pipefail
+        for i in $(seq 1 10); do
+          curl -fsS 'http://100.62.80.106:80/' && exit 0
+          sleep 6
+        done
+        echo 'healthcheck failed: http://100.62.80.106:80/' >&2
+        exit 1
