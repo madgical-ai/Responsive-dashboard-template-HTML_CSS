@@ -163,3 +163,17 @@ jobs:
           --parameters "$params" \
           --query "Command.CommandId" --output text)"
         aws ssm wait command-executed --command-id "$cmd_id" --instance-id "${{ secrets.EC2_INSTANCE_ID }}" --region "${{ secrets.AWS_REGION }}"
+  healthcheck:
+    needs: deploy-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Post-deploy healthcheck
+      run: |
+        set -euo pipefail
+        for i in $(seq 1 10); do
+          (curl -fsS 'http://100.62.80.106:80/' --max-time 5) && exit 0
+          sleep 6
+        done
+        echo 'healthcheck failed: http://100.62.80.106:80/' >&2
+        exit 1
