@@ -45,7 +45,7 @@ jobs:
         img="$(jq -r '.producer.registry + "/" + .producer.image + "@" + .producer.digest' deploy-contract/contract.json)"
         case "$img" in */@*|*@) echo "missing image ref: $img" >&2; exit 1;; esac
         instance_id="${EC2_INSTANCE_IDS%%,*}"
-        params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker rm -f app || true"),("docker run -d --name app --restart always -p 80:80 " + $img),("docker ps --filter name=app")]}')"
+        params="$(jq -nc --arg img "$img" '{commands:[("docker pull " + $img),("docker rm -f app || true"),("docker run -d --name app --restart always -p 80:80 " + $img),("docker ps --filter name=app")]}')"
         cmd_id="$(aws ssm send-command \
           --instance-ids "$instance_id" \
           --document-name "AWS-RunShellScript" \
