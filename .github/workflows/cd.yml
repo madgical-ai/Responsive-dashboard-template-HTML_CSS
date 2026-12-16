@@ -1,4 +1,3 @@
-# template: cd-ec2-ssm@2.0.0
 on:
   workflow_run:
     workflows: [CI]
@@ -48,7 +47,16 @@ jobs:
           set -euo pipefail
           img="$(jq -r '.producer.registry + "/" + .producer.image + "@" + .producer.digest' deploy-contract/contract.json)"
           case "$img" in */@*|*@) echo "missing image ref: $img" >&2; exit 1;; esac
-          params="$(jq -nc --arg img "$img" --arg u "${{ secrets.GHCR_USER }}" --arg p "${{ secrets.GHCR_TOKEN }}" '{commands:[("echo " + $p + " | docker login ghcr.io -u " + $u + " --password-stdin"),("docker pull " + $img),("docker rm -f app-staging || true"),("docker run -d --name app-staging " + $img),("sleep 2 && docker ps --filter name=app-staging")]}')"
+          u="${{ secrets.GHCR_USER }}"
+          p="${{ secrets.GHCR_TOKEN }}"
+          commands=(
+            "echo $p | docker login ghcr.io -u $u --password-stdin"
+            "docker pull $img"
+            "docker rm -f app-staging || true"
+            "docker run -d --name app-staging $img"
+            "sleep 2 && docker ps --filter name=app-staging"
+          )
+          params="$(jq -nc --arg c "$(printf '%s\n' "${commands[@]}")" '{commands: ($c | split("\n"))}')"
           cmd_id="$(aws ssm send-command \
             --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
             --region "${{ secrets.AWS_REGION }}" \
@@ -83,7 +91,14 @@ jobs:
         run: |
           set -euo pipefail
           img="$(jq -r '.producer.registry + "/" + .producer.image + "@" + .producer.digest' deploy-contract/contract.json)"
-          params="$(jq -nc --arg img "$img" '{commands:[("docker tag app app:previous 2>/dev/null || true"),("docker rm -f app-staging app || true"),("docker run -d --name app --restart unless-stopped -p 80:80 " + $img),("docker image prune -f || true"),("docker ps --filter name=app")]}')"
+          commands=(
+            "docker tag app app:previous 2>/dev/null || true"
+            "docker rm -f app-staging app || true"
+            "docker run -d --name app --restart unless-stopped -p 80:80 $img"
+            "docker image prune -f || true"
+            "docker ps --filter name=app"
+          )
+          params="$(jq -nc --arg c "$(printf '%s\n' "${commands[@]}")" '{commands: ($c | split("\n"))}')"
           cmd_id="$(aws ssm send-command \
             --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
             --region "${{ secrets.AWS_REGION }}" \
