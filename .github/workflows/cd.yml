@@ -13,7 +13,7 @@ on:
 concurrency:
   group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
   cancel-in-progress: false
-name: CD - Deploy to EC2 via SSM
+name: CD
 
 
 jobs:
