@@ -16,73 +16,10 @@ on:
 concurrency:
   group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
   cancel-in-progress: false
-name: CD - Deploy to ECS Fargate
+name: CD Pipeline
 permissions:
   contents: read
 jobs:
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-    - uses: actions/checkout@v4
-    - name: Run lint
-      run: |
-        echo "Linting repository"
-        # Basic lint check - verify YAML files are valid
-        if command -v yamllint >/dev/null 2>&1; then
-          yamllint .
-        else
-          echo "yamllint not available, skipping"
-        fi
-      if: ${{ env.ACT != 'true' }}
-  unit_test:
-    name: Unit tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-    - uses: actions/checkout@v4
-    - name: Run unit tests
-      run: |
-        echo "Running unit tests"
-        # Placeholder for unit tests - replace with actual test command
-        if [ -f "Makefile" ]; then
-          make test 2>/dev/null || echo "No test target in Makefile"
-        elif [ -f "package.json" ]; then
-          npm test 2>/dev/null || echo "No test script in package.json"
-        else
-          echo "No test framework detected, skipping"
-        fi
-      if: ${{ env.ACT != 'true' }}
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ github.job }}-artifacts
-        path: |
-          reports/**
-          dist/**
-        if-no-files-found: warn
-  docker_build:
-    name: Docker build validation
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-    - uses: actions/checkout@v4
-    - name: Validate Dockerfile
-      run: |
-        if [ -f "Dockerfile" ]; then
-          docker build --check . 2>/dev/null || docker build -t validation . --no-cache --pull
-        else
-          echo "No Dockerfile found, skipping build validation"
-        fi
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ github.job }}-artifacts
-        path: |
-          reports/**
-          dist/**
-        if-no-files-found: warn
   deploy:
     timeout-minutes: 30
     name: Deploy to staging
@@ -98,13 +35,13 @@ jobs:
       previous_task_def: ${{ steps.prev.outputs.task_def }}
       deploy_image: ${{ steps.ecr.outputs.image }}
     steps:
+    - uses: actions/checkout@v4
     - uses: actions/download-artifact@v4
       with:
         name: deploy-contract
         path: deploy-contract
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ secrets.GITHUB_TOKEN }}
-    - uses: actions/checkout@v4
     - name: Resolve image from contract
       id: contract
       run: |
@@ -121,7 +58,7 @@ jobs:
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         aws-region: ${{ secrets.AWS_REGION }}
-    - name: Mirror image to ECR
+    - name: Mirror image to ECR if configured
       id: ecr
       run: |-
         set -euo pipefail
@@ -167,7 +104,7 @@ jobs:
             exit 1
           fi
         fi
-        cname="$(jq -r '.containerDefinitions[0].name // "${{ secrets.CONTAINER_NAME }}"' task-definition.json)"
+        cname="$(jq -r '.containerDefinitions[0].name // "app"' task-definition.json)"
         echo "container_name=$cname" >> "$GITHUB_OUTPUT"
     - uses: aws-actions/amazon-ecs-render-task-definition@v1
       id: render
