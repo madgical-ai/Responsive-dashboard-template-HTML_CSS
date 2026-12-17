@@ -16,7 +16,7 @@ on:
 concurrency:
   group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
   cancel-in-progress: false
-name: CD Pipeline
+name: CD - Deploy to ECS Fargate
 permissions:
   contents: read
 jobs:
