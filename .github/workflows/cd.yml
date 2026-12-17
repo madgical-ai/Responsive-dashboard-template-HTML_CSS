@@ -106,16 +106,18 @@ jobs:
         fi
         cname="$(jq -r '.containerDefinitions[0].name // "app"' task-definition.json)"
         echo "container_name=$cname" >> "$GITHUB_OUTPUT"
-    - uses: aws-actions/amazon-ecs-render-task-definition@v1
+    - uses: aws-actions/amazon-ecs-render-task-definition@v1.6.1
       id: render
       with:
         task-definition: task-definition.json
         container-name: ${{ steps.td.outputs.container_name }}
         image: ${{ steps.ecr.outputs.image }}
     - name: Write rendered task definition to file
+      id: write-rendered
       run: |
-        echo '${{ steps.render.outputs.task-definition }}' > rendered-task-definition.json
-    - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        set -euo pipefail
+        echo "${{ steps.render.outputs.task-definition }}" > rendered-task-definition.json
+    - uses: aws-actions/amazon-ecs-deploy-task-definition@v1.4.0
       with:
         task-definition: rendered-task-definition.json
         service: ${{ secrets.ECS_SERVICE_NAME }}
