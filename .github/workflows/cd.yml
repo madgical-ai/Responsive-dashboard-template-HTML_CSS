@@ -33,6 +33,7 @@ jobs:
         id: contract
         run: |
           set -euo pipefail
+          test -f deploy-contract/contract.json || { echo 'deploy contract artifact not found' >&2; exit 1; }
           reg="$(jq -r '.producer.registry // empty' deploy-contract/contract.json)"
           img="$(jq -r '.producer.image // empty' deploy-contract/contract.json)"
           dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
@@ -41,6 +42,7 @@ jobs:
       - name: Verify deploy contract digest
         run: |
           set -euo pipefail
+          test -f deploy-contract/contract.json || { echo 'deploy contract artifact not found' >&2; exit 1; }
           digest="$(jq -r '.producer.digest' deploy-contract/contract.json)"
           test -n "$digest" && test "$digest" != "null" || { echo 'missing digest'; exit 1; }
       - uses: actions/checkout@v4
