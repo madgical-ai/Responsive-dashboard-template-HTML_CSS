@@ -113,6 +113,8 @@ jobs:
         container-name: ${{ steps.td.outputs.container_name }}
         image: ${{ steps.ecr.outputs.image }}
     - name: Deploy to ECS
+      id: deploy
+      if: ${{ steps.render.outputs.task-definition != '' }}
       uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
         task-definition: ${{ steps.render.outputs.task-definition }}
