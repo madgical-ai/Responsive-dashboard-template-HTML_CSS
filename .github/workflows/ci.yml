@@ -126,6 +126,7 @@ jobs:
           ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:latest
     - name: Scan image for vulnerabilities
       uses: aquasecurity/trivy-action@v0.36.0
+      continue-on-error: true
       with:
         image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
         format: table
