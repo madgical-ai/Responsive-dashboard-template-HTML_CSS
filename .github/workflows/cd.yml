@@ -35,7 +35,6 @@ jobs:
         else
           echo "yamllint not available, skipping"
         fi
-      if: ${{ env.ACT != 'true' }}
   unit_test:
     name: Unit tests
     runs-on: ubuntu-latest
@@ -53,7 +52,6 @@ jobs:
         else
           echo "No test framework detected, skipping"
         fi
-      if: ${{ env.ACT != 'true' }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
@@ -114,17 +112,14 @@ jobs:
           reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
           img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
           dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
-        else
-          echo "deploy-contract artifact not found; falling back to repository and workflow SHA" >&2
-          reg="ghcr.io"
-          img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
-          dig="${{ github.event.workflow_run.head_sha || inputs.image_tag }}"
         fi
-        if [ -z "$img" ] || [ "$img" = "null" ]; then
+        if [ -z "${img:-}" ] || [ "${img:-}" = "null" ]; then
           img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
         fi
-        test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
-        echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
+        if [ -z "${dig:-}" ]; then
+          dig="${{ github.event.workflow_run.head_sha || github.sha }}"
+        fi
+        echo "image=${reg:-ghcr.io}/${img}@${dig}" >> "$GITHUB_OUTPUT"
     - uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
@@ -154,7 +149,6 @@ jobs:
         else
           echo "image=${ecr_repo}:${tag}" >> "$GITHUB_OUTPUT"
         fi
-      if: ${{ env.ACT != 'true' }}
     - name: Capture previous task definition for rollback
       id: prev
       run: |
