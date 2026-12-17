@@ -111,6 +111,7 @@ jobs:
         set -euo pipefail
         test -n "${{ secrets.ECR_REPOSITORY_URL }}" || { echo 'ECR_REPOSITORY_URL secret is required' >&2; exit 1; }
         test -n "${{ secrets.ECS_TASK_FAMILY }}" || { echo 'ECS_TASK_FAMILY secret is required' >&2; exit 1; }
+        echo "Container name: ${{ steps.td.outputs.container_name }}"
         echo "ECR repository: ${{ secrets.ECR_REPOSITORY_URL }}"
         echo "ECS task family: ${{ secrets.ECS_TASK_FAMILY }}"
     - uses: aws-actions/amazon-ecs-render-task-definition@v1
