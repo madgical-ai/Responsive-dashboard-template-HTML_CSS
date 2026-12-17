@@ -34,13 +34,14 @@ jobs:
         id: contract
         run: |
           set -euo pipefail
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             # Manual deploy: use the user-provided image tag directly.
-            # The image is expected to be in the default ECR repo for this app.
-            echo "image=${{ secrets.ECR_REPOSITORY }}:${{ inputs.image_tag }}" >> "$GITHUB_OUTPUT"
+            # The image is expected to be in the default ECR repo for this environment.
+            # Adjust the registry/repo prefix if your ECR repo differs.
+            echo "image=${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/app:${{ inputs.image_tag }}" >> "$GITHUB_OUTPUT"
           else
             # CI-triggered deploy: resolve from the deploy-contract artifact.
-            test -f deploy-contract/contract.json || { echo 'deploy-contract/contract.json not found' >&2; exit 1; }
+            test -f deploy-contract/contract.json || { echo 'deploy-contract artifact missing contract.json' >&2; exit 1; }
             reg="$(jq -r '.producer.registry // empty' deploy-contract/contract.json)"
             img="$(jq -r '.producer.image // empty' deploy-contract/contract.json)"
             dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
@@ -51,6 +52,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_run' }}
         run: |
           set -euo pipefail
+          test -f deploy-contract/contract.json || { echo 'deploy-contract artifact missing contract.json' >&2; exit 1; }
           digest="$(jq -r '.producer.digest' deploy-contract/contract.json)"
           test -n "$digest" && test "$digest" != "null" || { echo 'missing digest'; exit 1; }
       - uses: actions/checkout@v4
