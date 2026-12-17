@@ -36,22 +36,35 @@ jobs:
       deploy_image: ${{ steps.ecr.outputs.image }}
     steps:
     - uses: actions/checkout@v4
-    - uses: actions/download-artifact@v4
+    - name: Download deploy contract (best-effort)
+      id: download
+      continue-on-error: true
+      uses: actions/download-artifact@v4
       with:
         name: deploy-contract
         path: deploy-contract
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ secrets.GITHUB_TOKEN }}
-    - name: Resolve image from contract
+    - name: Resolve image from contract or fallback
       id: contract
       run: |
         set -euo pipefail
-        reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
-        img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
+        if [ -f deploy-contract/contract.json ]; then
+          reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
+          img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
+          dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
+        else
+          echo "deploy-contract artifact not found; falling back to repository and image tag" >&2
+          reg="ghcr.io"
+          img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          dig="${{ github.event.workflow_run.head_sha || inputs.image_tag }}"
+        fi
         if [ -z "$img" ] || [ "$img" = "null" ]; then
           img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
         fi
-        dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
+        if [ -z "$dig" ] || [ "$dig" = "null" ]; then
+          dig="${{ github.event.workflow_run.head_sha || inputs.image_tag }}"
+        fi
         test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
         echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
     - uses: aws-actions/configure-aws-credentials@v4
@@ -100,11 +113,8 @@ jobs:
           if [ -n "$prev_td" ]; then
             aws ecs describe-task-definition --task-definition "$prev_td" --query 'taskDefinition' --output json | jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' > task-definition.json
           else
-            # Safe fallback: generate a minimal task definition from the resolved image and container name
-            img="${{ steps.ecr.outputs.image }}"
-            cname="app"
-            jq -n --arg image "$img" --arg name "$cname" \
-              '{family: "app", networkMode: "awsvpc", requiresCompatibilities: ["FARGATE"], cpu: "256", memory: "512", containerDefinitions: [{name: $name, image: $image, essential: true, portMappings: [{containerPort: 80, protocol: "tcp"}]}]}' > task-definition.json
+            echo 'task-definition.json not found in repo and no existing ECS task definition found' >&2
+            exit 1
           fi
         fi
         cname="$(jq -r '.containerDefinitions[0].name // "app"' task-definition.json)"
