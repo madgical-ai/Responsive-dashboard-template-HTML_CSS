@@ -109,17 +109,15 @@ jobs:
     - name: Validate required secrets
       run: |
         set -euo pipefail
-        test -n "${{ secrets.CONTAINER_NAME }}" || { echo 'CONTAINER_NAME secret is required' >&2; exit 1; }
         test -n "${{ secrets.ECR_REPOSITORY_URL }}" || { echo 'ECR_REPOSITORY_URL secret is required' >&2; exit 1; }
         test -n "${{ secrets.ECS_TASK_FAMILY }}" || { echo 'ECS_TASK_FAMILY secret is required' >&2; exit 1; }
-        echo "Container name: ${{ secrets.CONTAINER_NAME }}"
         echo "ECR repository: ${{ secrets.ECR_REPOSITORY_URL }}"
         echo "ECS task family: ${{ secrets.ECS_TASK_FAMILY }}"
     - uses: aws-actions/amazon-ecs-render-task-definition@v1
       id: render
       with:
         task-definition: task-definition.json
-        container-name: ${{ secrets.CONTAINER_NAME }}
+        container-name: ${{ steps.td.outputs.container_name }}
         image: ${{ steps.ecr.outputs.image }}
     - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
