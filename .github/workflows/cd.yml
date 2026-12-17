@@ -13,7 +13,6 @@ on:
         description: Image sha to deploy (40-hex)
         required: true
         type: string
-        pattern: ^[0-9a-f]{40}$
 concurrency:
   group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
   cancel-in-progress: false
@@ -37,38 +36,36 @@ jobs:
       deploy_image: ${{ steps.ecr.outputs.image }}
     steps:
     - uses: actions/checkout@v4
-    - name: Download deploy-contract artifact
-      uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v4
       with:
         name: deploy-contract
         path: deploy-contract
-        github-token: ${{ secrets.GITHUB_TOKEN }}
         run-id: ${{ github.event.workflow_run.id }}
-    - name: Verify image digest from deploy-contract
-      id: digest-guard
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Resolve image from contract
+      id: contract
       run: |
         set -euo pipefail
-        if [ ! -f deploy-contract/image-digest.txt ]; then
-          echo "deploy-contract artifact missing image-digest.txt" >&2
-          exit 1
+        reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
+        img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
+        if [ -z "$img" ] || [ "$img" = "null" ]; then
+          img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
         fi
-        expected_digest="$(cat deploy-contract/image-digest.txt)"
-        if [ -z "$expected_digest" ]; then
-          echo "image-digest.txt is empty" >&2
-          exit 1
-        fi
-        echo "expected_digest=$expected_digest" >> "$GITHUB_OUTPUT"
+        dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
+        test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
+        echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
     - uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         aws-region: ${{ secrets.AWS_REGION }}
     - name: Mirror image to ECR if configured
       id: ecr
-      run: |
+      run: |-
         set -euo pipefail
+        src_img="${{ steps.contract.outputs.image }}"
         ecr_repo="${{ secrets.ECR_REPOSITORY_URL }}"
         if [ -z "$ecr_repo" ]; then
-          echo "image=${{ github.repository }}@${{ steps.digest-guard.outputs.expected_digest }}" >> "$GITHUB_OUTPUT"
+          echo "image=$src_img" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         ecr_registry="${ecr_repo%%/*}"
@@ -77,8 +74,8 @@ jobs:
         fi
         aws ecr get-login-password --region "${{ secrets.AWS_REGION }}" | docker login --username AWS --password-stdin "$ecr_registry"
         tag="deploy-${{ github.run_id }}"
-        docker pull "${{ github.repository }}@${{ steps.digest-guard.outputs.expected_digest }}"
-        docker tag "${{ github.repository }}@${{ steps.digest-guard.outputs.expected_digest }}" "${ecr_repo}:${tag}"
+        docker pull "$src_img"
+        docker tag "$src_img" "${ecr_repo}:${tag}"
         docker push "${ecr_repo}:${tag}"
         ecr_digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${ecr_repo}:${tag}" | cut -d@ -f2 || true)"
         if [ -n "$ecr_digest" ]; then
@@ -109,11 +106,20 @@ jobs:
         fi
         cname="$(jq -r '.containerDefinitions[0].name // "app"' task-definition.json)"
         echo "container_name=$cname" >> "$GITHUB_OUTPUT"
+    - name: Validate required secrets
+      run: |
+        set -euo pipefail
+        test -n "${{ secrets.CONTAINER_NAME }}" || { echo 'CONTAINER_NAME secret is required' >&2; exit 1; }
+        test -n "${{ secrets.ECR_REPOSITORY_URL }}" || { echo 'ECR_REPOSITORY_URL secret is required' >&2; exit 1; }
+        test -n "${{ secrets.ECS_TASK_FAMILY }}" || { echo 'ECS_TASK_FAMILY secret is required' >&2; exit 1; }
+        echo "Container name: ${{ secrets.CONTAINER_NAME }}"
+        echo "ECR repository: ${{ secrets.ECR_REPOSITORY_URL }}"
+        echo "ECS task family: ${{ secrets.ECS_TASK_FAMILY }}"
     - uses: aws-actions/amazon-ecs-render-task-definition@v1
       id: render
       with:
         task-definition: task-definition.json
-        container-name: ${{ steps.td.outputs.container_name }}
+        container-name: ${{ secrets.CONTAINER_NAME }}
         image: ${{ steps.ecr.outputs.image }}
     - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
       with:
@@ -121,11 +127,14 @@ jobs:
         service: ${{ secrets.ECS_SERVICE_NAME }}
         cluster: ${{ secrets.ECS_CLUSTER_NAME }}
         wait-for-service-stability: true
-      env:
-        GHCR_USER: ${{ secrets.GHCR_USER }}
-        GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
-        CONTAINER_NAME: ${{ secrets.CONTAINER_NAME }}
-        ECS_TASK_FAMILY: ${{ secrets.ECS_TASK_FAMILY }}
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ github.job }}-artifacts
+        path: |
+          reports/**
+          dist/**
+        if-no-files-found: warn
   healthcheck:
     name: Post-deploy healthcheck
     needs: deploy
@@ -135,6 +144,7 @@ jobs:
       contents: read
       id-token: write
     steps:
+    - uses: actions/checkout@v4
     - uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
@@ -174,6 +184,7 @@ jobs:
       id-token: write
     environment: production
     steps:
+    - uses: actions/checkout@v4
     - uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
@@ -195,6 +206,7 @@ jobs:
       contents: read
       id-token: write
     steps:
+    - uses: actions/checkout@v4
     - uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
