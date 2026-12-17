@@ -1,33 +1,27 @@
+# template: cd-ecs-fargate@3.1.0
 on:
   workflow_run:
-    workflows:
-    - CI
-    types:
-    - completed
-    branches:
-    - main
-    - cicd-ai-*
+    workflows: [CI]
+    types: [completed]
+    branches: [main, "cicd-ai-*"]
   workflow_dispatch:
     inputs:
       image_tag:
         description: Image sha to deploy (40-hex)
         required: true
         type: string
-        pattern: ^[0-9a-f]{40}$
 concurrency:
   group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
   cancel-in-progress: false
 name: CD
-permissions:
-  contents: read
-  id-token: write
+
+
 jobs:
   deploy:
     timeout-minutes: 30
     name: Deploy to staging
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion
-      == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     permissions:
       contents: read
       id-token: write
@@ -37,72 +31,63 @@ jobs:
       previous_task_def: ${{ steps.prev.outputs.task_def }}
       deploy_image: ${{ steps.contract.outputs.image }}
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/download-artifact@v4
-      with:
-        name: deploy-contract
-        path: deploy-contract
-        run-id: ${{ github.event.workflow_run.id }}
-        github-token: ${{ secrets.GITHUB_TOKEN }}
-    - name: Resolve image from contract
-      id: contract
-      run: |
-        set -euo pipefail
-        reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
-        img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
-        if [ -z "$img" ] || [ "$img" = "null" ]; then
-          img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
-        fi
-        dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
-        test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
-        echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
-    - uses: aws-actions/configure-aws-credentials@v4
-      with:
-        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-        aws-region: ${{ secrets.AWS_REGION }}
-    - uses: aws-actions/amazon-ecr-login@v2
-    - name: Capture previous task definition for rollback
-      id: prev
-      run: |
-        set -euo pipefail
-        prev_td="$(aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --query 'services[0].taskDefinition' --output text 2>/dev/null || true)"
-        if [ "$prev_td" = "None" ] || [ "$prev_td" = "null" ]; then prev_td=""; fi
-        echo "task_def=$prev_td" >> "$GITHUB_OUTPUT"
-    - name: Ensure task-definition.json and container name
-      id: td
-      run: |
-        set -euo pipefail
-        if [ ! -f task-definition.json ]; then
-          prev_td="${{ steps.prev.outputs.task_def }}"
-          if [ -n "$prev_td" ]; then
-            aws ecs describe-task-definition --task-definition "$prev_td" --query 'taskDefinition' --output json | jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' > task-definition.json
-          else
-            echo 'task-definition.json not found in repo and no existing ECS task definition found' >&2
-            exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: deploy-contract
+          path: deploy-contract
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve image from contract
+        id: contract
+        run: |
+          set -euo pipefail
+          reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
+          img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$img" ] || [ "$img" = "null" ]; then
+            img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
           fi
-        fi
-        cname="$(jq -r '.containerDefinitions[0].name // "app"' task-definition.json)"
-        echo "container_name=$cname" >> "$GITHUB_OUTPUT"
-    - uses: aws-actions/amazon-ecs-render-task-definition@v1
-      id: render
-      with:
-        task-definition: task-definition.json
-        container-name: ${{ steps.td.outputs.container_name }}
-        image: ${{ steps.contract.outputs.image }}
-    - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
-      with:
-        task-definition: ${{ steps.render.outputs.task-definition }}
-        service: ${{ secrets.ECS_SERVICE_NAME }}
-        cluster: ${{ secrets.ECS_CLUSTER_NAME }}
-        wait-for-service-stability: true
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ github.job }}-artifacts
-        path: |
-          reports/**
-          dist/**
-        if-no-files-found: warn
+          dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
+          test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
+          echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - name: Capture previous task definition for rollback
+        id: prev
+        run: |
+          set -euo pipefail
+          prev_td="$(aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --query 'services[0].taskDefinition' --output text 2>/dev/null || true)"
+          if [ "$prev_td" = "None" ] || [ "$prev_td" = "null" ]; then prev_td=""; fi
+          echo "task_def=$prev_td" >> "$GITHUB_OUTPUT"
+      - name: Ensure task-definition.json and container name
+        id: td
+        run: |
+          set -euo pipefail
+          if [ ! -f task-definition.json ]; then
+            prev_td="${{ steps.prev.outputs.task_def }}"
+            if [ -n "$prev_td" ]; then
+              aws ecs describe-task-definition --task-definition "$prev_td" --query 'taskDefinition' --output json > task-definition.json
+            else
+              echo 'task-definition.json not found in repo and no existing ECS task definition found' >&2
+              exit 1
+            fi
+          fi
+          cname="$(jq -r '.containerDefinitions[0].name // "app"' task-definition.json)"
+          echo "container_name=$cname" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/amazon-ecs-render-task-definition@v1
+        id: render
+        with:
+          task-definition: task-definition.json
+          container-name: ${{ steps.td.outputs.container_name }}
+          image: ${{ steps.contract.outputs.image }}
+      - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render.outputs.task-definition }}
+          service: ${{ secrets.ECS_SERVICE_NAME }}
+          cluster: ${{ secrets.ECS_CLUSTER_NAME }}
+          wait-for-service-stability: true
   healthcheck:
     name: Post-deploy healthcheck
     needs: deploy
@@ -112,37 +97,27 @@ jobs:
       contents: read
       id-token: write
     steps:
-    - uses: aws-actions/configure-aws-credentials@v4
-      with:
-        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-        aws-region: ${{ secrets.AWS_REGION }}
-    - name: Verify ECS running tasks and ALB health
-      run: |
-        set -euo pipefail
-        running="$(aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --query 'services[0].runningCount' --output text)"
-        test "${running:-0}" -ge 1 || { echo "ECS runningCount is $running" >&2; exit 1; }
-        alb_dns="$(aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --query 'services[0].loadBalancers[0].dnsName' --output text 2>/dev/null || true)"
-        if [ -n "$alb_dns" ] && [ "$alb_dns" != "None" ] && [ "$alb_dns" != "null" ]; then
-          for i in $(seq 1 10); do
-            curl -fsS "http://${alb_dns}/health" --max-time 5 && exit 0
-            sleep 6
-          done
-          echo "healthcheck failed: http://${alb_dns}/health" >&2
-          exit 1
-        fi
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ github.job }}-artifacts
-        path: |
-          reports/**
-          dist/**
-        if-no-files-found: warn
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - name: Verify ECS running tasks and ALB health
+        run: |
+          set -euo pipefail
+          running="$(aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --query 'services[0].runningCount' --output text)"
+          test "${running:-0}" -ge 1 || { echo "ECS runningCount is $running" >&2; exit 1; }
+          alb_dns="$(aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --query 'services[0].loadBalancers[0].dnsName' --output text 2>/dev/null || true)"
+          if [ -n "$alb_dns" ] && [ "$alb_dns" != "None" ] && [ "$alb_dns" != "null" ]; then
+            for i in $(seq 1 10); do
+              curl -fsS "http://${alb_dns}/health" --max-time 5 && exit 0
+              sleep 6
+            done
+            echo "healthcheck failed: http://${alb_dns}/health" >&2
+            exit 1
+          fi
   promote_production:
     name: Promote to production
-    needs:
-    - deploy
-    - healthcheck
+    needs: [deploy, healthcheck]
     if: ${{ success() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -151,20 +126,18 @@ jobs:
       id-token: write
     environment: production
     steps:
-    - uses: aws-actions/configure-aws-credentials@v4
-      with:
-        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-        aws-region: ${{ secrets.AWS_REGION }}
-    - name: Confirm production ECS stability
-      run: |
-        set -euo pipefail
-        aws ecs wait services-stable --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}"
-        echo "Promoted ${{ needs.deploy.outputs.deploy_image }} to production"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - name: Confirm production ECS stability
+        run: |
+          set -euo pipefail
+          aws ecs wait services-stable --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}"
+          echo "Promoted ${{ needs.deploy.outputs.deploy_image }} to production"
   rollback:
     name: Rollback on failure
-    needs:
-    - deploy
-    - healthcheck
+    needs: [deploy, healthcheck]
     if: ${{ failure() && needs.deploy.outputs.previous_task_def != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -172,13 +145,13 @@ jobs:
       contents: read
       id-token: write
     steps:
-    - uses: aws-actions/configure-aws-credentials@v4
-      with:
-        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-        aws-region: ${{ secrets.AWS_REGION }}
-    - name: Rollback ECS service to previous task definition
-      run: |-
-        set -euo pipefail
-        aws ecs update-service --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --service "${{ secrets.ECS_SERVICE_NAME }}" --task-definition "${{ needs.deploy.outputs.previous_task_def }}" --force-new-deployment
-        aws ecs wait services-stable --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}"
-        echo "Rolled back to ${{ needs.deploy.outputs.previous_task_def }}"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - name: Rollback ECS service to previous task definition
+        run: |
+          set -euo pipefail
+          aws ecs update-service --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --service "${{ secrets.ECS_SERVICE_NAME }}" --task-definition "${{ needs.deploy.outputs.previous_task_def }}" --force-new-deployment
+          aws ecs wait services-stable --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}"
+          echo "Rolled back to ${{ needs.deploy.outputs.previous_task_def }}"
