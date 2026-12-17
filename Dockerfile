@@ -9,7 +9,9 @@ ENV NGINX_PORT=80 \
     NGINX_ENTRYPOINT_QUIET_LOGS=1
 
 USER 0
-RUN apk upgrade --no-cache brotli-libs \
+RUN apk add --no-cache libcap \
+    && apk upgrade --no-cache brotli-libs \
+    && setcap 'cap_net_bind_service=+ep' /usr/sbin/nginx \
     && printf "%s\n" \
       'server {' \
       '    listen       80;' \
