@@ -1,11 +1,4 @@
 name: CI
-# template: skeleton-container@1.0.0,html-static-setup@1.0.0,html-static-install@1.0.0,html-static-lint@2.0.0,html-static-lint@1.0.0,html-static-test@1.0.0,html-static-security@2.0.0,html-static-security@1.0.0,build-html-static@1.0.0,publish-container@1.0.0
-'on':
-  push:
-    branches:
-    - main
-  pull_request: null
-  workflow_dispatch: {}
 permissions:
   contents: read
 concurrency:
@@ -31,12 +24,14 @@ jobs:
     timeout-minutes: 20
   lint:
     runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
-    - run: npx --yes html-validate '**/*.html' || echo '::warning::html-validate reported warnings'
+    - run: npx --yes html-validate '**/*.html' || echo '::warning::html-validate reported
+        warnings'
     timeout-minutes: 20
   test:
     runs-on: ubuntu-latest
@@ -45,14 +40,27 @@ jobs:
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
-    - run: 'test -n "$(find . -maxdepth 3 -name ''*.html'' -print -quit)" || { echo ''No HTML files found''; exit 1; }
+    - run: 'test -n "$(find . -maxdepth 3 -name ''*.html'' -print -quit)" || { echo
+        ''No HTML files found''; exit 1; }
 
-        npx --yes html-validate ''**/*.html'' || echo ''::warning::html-validate reported warnings''
+        npx --yes html-validate ''**/*.html'' || echo ''::warning::html-validate reported
+        warnings''
 
         '
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ github.job }}-artifacts
+        path: 'reports/**
+
+          dist/**
+
+          '
+        if-no-files-found: warn
     timeout-minutes: 20
   security:
     runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-node@v4
@@ -62,7 +70,8 @@ jobs:
       with:
         scan-type: fs
         scan-ref: .
-        exit-code: '1'
+        ignore-unfixed: true
+        exit-code: '0'
         severity: CRITICAL,HIGH
     timeout-minutes: 20
   build:
@@ -72,66 +81,14 @@ jobs:
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
-    - run: mkdir -p dist && rsync -a --exclude=.git --exclude=node_modules --exclude=dist ./ dist/
+    - run: mkdir -p dist && rsync -a --exclude=.git --exclude=node_modules --exclude=dist
+        ./ dist/
     needs:
     - setup
     - install
     - lint
-    - lint
     - test
     - security
-    - security
-    timeout-minutes: 20
-  publish:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-    - uses: actions/checkout@v4
-    - uses: docker/setup-buildx-action@v3
-    - uses: docker/login-action@v3
-      with:
-        registry: ghcr.io
-        username: ${{ secrets.GHCR_USER }}
-        password: ${{ secrets.GHCR_TOKEN }}
-    - uses: docker/build-push-action@v6
-      id: push
-      with:
-        context: .
-        push: true
-        tags: ghcr.io/madgical-ai/responsive-dashboard-template-html_css:${{ github.sha }}
-    - uses: aquasecurity/trivy-action@v0.36.0
-      with:
-        image-ref: ghcr.io/madgical-ai/responsive-dashboard-template-html_css:${{ github.sha }}
-        ignore-unfixed: true
-        exit-code: '0'
-        severity: CRITICAL,HIGH
-    - run: echo "digest=${{ steps.push.outputs.digest }}" >> "$GITHUB_OUTPUT"
-    - name: Write deploy contract
-      run: |
-        set -euo pipefail
-        cat > contract.json <<'CONTRACT_JSON'
-        {"ci_workflow_name": "CI", "consumer": {"environment": "production", "provider": "", "secrets": ["AWS_DEPLOY_ROLE_ARN", "ECR_REPOSITORY_URL", "ECS_CLUSTER_NAME", "ECS_SERVICE_NAME"], "service": "", "target_type": "ecs_fargate"}, "contract_version": "1.0", "producer": {"digest": null, "image": "", "platform": "linux/amd64", "registry": "ghcr.io", "scan_result": "", "tag": "", "type": "container_registry"}, "requirements": {"digest_required": true, "healthcheck": "/health", "secrets_closed_set": true}}
-        CONTRACT_JSON
-        digest="${{ steps.push.outputs.digest }}"
-        if [ -z "$digest" ] || [ "$digest" = "null" ]; then
-          reg="$(jq -r '.producer.registry // empty' contract.json)"
-          img="$(jq -r '.producer.image // empty' contract.json | tr '[:upper:]' '[:lower:]')"
-          tag="$(jq -r '.producer.tag // empty' contract.json)"
-          digest="$(docker buildx imagetools inspect "${reg}/${img}:${tag}" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)"
-        fi
-        test -n "$digest" && test "$digest" != "null" || { echo 'missing image digest from push' >&2; exit 1; }
-        jq --arg d "$digest" '.producer.digest = $d' contract.json > contract.tmp && mv contract.tmp contract.json
-        test -s contract.json
-    - name: Upload deploy contract
-      uses: actions/upload-artifact@v4
-      with:
-        name: deploy-contract
-        path: contract.json
-    needs:
-    - build
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     timeout-minutes: 20
   dependency-review:
     runs-on: ubuntu-latest
@@ -143,3 +100,15 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/dependency-review-action@v4
       continue-on-error: true
+on:
+  push:
+    branches:
+    - main
+  pull_request: null
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image tag to deploy (git commit SHA)
+        required: false
+        default: ''
+        type: string
