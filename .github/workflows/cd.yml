@@ -108,18 +108,23 @@ jobs:
       id: contract
       run: |
         set -euo pipefail
-        if [ -f deploy-contract/contract.json ]; then
+        if [ -f "deploy-contract/contract.json" ]; then
           reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
           img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
           dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
-        fi
-        if [ -z "${img:-}" ] || [ "${img:-}" = "null" ]; then
+        else
+          reg="ghcr.io"
           img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
-        fi
-        if [ -z "${dig:-}" ]; then
           dig="${{ github.event.workflow_run.head_sha || github.sha }}"
         fi
-        echo "image=${reg:-ghcr.io}/${img}@${dig}" >> "$GITHUB_OUTPUT"
+        if [ -z "$img" ] || [ "$img" = "null" ]; then
+          img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+        fi
+        if [ -z "$dig" ] || [ "$dig" = "null" ]; then
+          dig="${{ github.event.workflow_run.head_sha || github.sha }}"
+        fi
+        test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
+        echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
     - uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
