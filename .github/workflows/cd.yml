@@ -100,10 +100,11 @@ jobs:
           if [ -n "$prev_td" ]; then
             aws ecs describe-task-definition --task-definition "$prev_td" --query 'taskDefinition' --output json | jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' > task-definition.json
           else
-            echo 'task-definition.json not found in repo and no existing ECS task definition found; generating minimal task definition' >&2
+            # Safe fallback: generate a minimal task definition from the resolved image and container name
             img="${{ steps.ecr.outputs.image }}"
             cname="app"
-            jq -n --arg image "$img" --arg cname "$cname" '{family: "app", networkMode: "awsvpc", requiresCompatibilities: ["FARGATE"], cpu: "256", memory: "512", containerDefinitions: [{name: $cname, image: $image, essential: true, logConfiguration: {logDriver: "awslogs", options: {"awslogs-group": "/ecs/app", "awslogs-region": "${{ secrets.AWS_REGION }}", "awslogs-stream-prefix": "ecs"}}}]}' > task-definition.json
+            jq -n --arg image "$img" --arg name "$cname" \
+              '{family: "app", networkMode: "awsvpc", requiresCompatibilities: ["FARGATE"], cpu: "256", memory: "512", containerDefinitions: [{name: $name, image: $image, essential: true, portMappings: [{containerPort: 80, protocol: "tcp"}]}]}' > task-definition.json
           fi
         fi
         cname="$(jq -r '.containerDefinitions[0].name // "app"' task-definition.json)"
