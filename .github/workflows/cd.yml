@@ -59,7 +59,7 @@ jobs:
           expected_digest="$(cat deploy-contract/image-digest.txt)"
         fi
         if [ -z "$expected_digest" ]; then
-          echo "image-digest.txt is empty" >&2
+          echo "image digest is empty" >&2
           exit 1
         fi
         echo "expected_digest=$expected_digest" >> "$GITHUB_OUTPUT"
