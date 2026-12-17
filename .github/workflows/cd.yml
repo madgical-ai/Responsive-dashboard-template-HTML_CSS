@@ -113,7 +113,7 @@ jobs:
         container-name: ${{ steps.td.outputs.container_name }}
         image: ${{ steps.ecr.outputs.image }}
     - name: Write rendered task definition to file
-      id: write-rendered
+      id: write-td
       run: |
         set -euo pipefail
         echo "${{ steps.render.outputs.task-definition }}" > rendered-task-definition.json
