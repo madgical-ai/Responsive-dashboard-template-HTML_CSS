@@ -30,15 +30,13 @@ jobs:
       previous_task_def: ${{ steps.prev.outputs.task_def }}
       deploy_image: ${{ steps.contract.outputs.image }}
     steps:
-      - name: Download deploy contract (best effort)
-        id: download
-        continue-on-error: true
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: deploy-contract
           path: deploy-contract
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
       - name: Resolve image from contract
         id: contract
         run: |
@@ -48,23 +46,13 @@ jobs:
             img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
             dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
           fi
-          if [ -z "${reg:-}" ] || [ "${reg:-}" = "null" ]; then
-            reg="ghcr.io"
-          fi
           if [ -z "${img:-}" ] || [ "${img:-}" = "null" ]; then
             img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
           fi
           if [ -z "${dig:-}" ] || [ "${dig:-}" = "null" ]; then
-            if [ -n "${{ github.event.workflow_run.head_sha }}" ]; then
-              dig="${{ github.event.workflow_run.head_sha }}"
-            elif [ -n "${{ inputs.image_tag }}" ]; then
-              dig="${{ inputs.image_tag }}"
-            else
-              echo 'No contract digest and no image_tag or head_sha available' >&2
-              exit 1
-            fi
+            dig="${{ github.event.workflow_run.head_sha || inputs.image_tag }}"
           fi
-          test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
+          test -n "${reg:-}" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
           echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
