@@ -1,5 +1,5 @@
 name: CI
-# template: skeleton-container@1.0.0,html-static-setup@1.0.0,html-static-install@1.0.0,html-static-lint@1.0.0,html-static-test@1.0.0,html-static-security@1.0.0,build-html-static@1.0.0,publish-container@1.0.0
+# template: skeleton-container@1.0.0,html-static-setup@1.0.0,html-static-install@1.0.0,html-static-lint@2.0.0,html-static-lint@1.0.0,html-static-test@1.0.0,html-static-security@2.0.0,html-static-security@1.0.0,build-html-static@1.0.0,publish-container@1.0.0
 'on':
   push:
     branches:
@@ -77,7 +77,9 @@ jobs:
     - setup
     - install
     - lint
+    - lint
     - test
+    - security
     - security
     timeout-minutes: 20
   publish:
@@ -110,7 +112,7 @@ jobs:
       run: |
         set -euo pipefail
         cat > contract.json <<'CONTRACT_JSON'
-        {"ci_workflow_name": "CI", "consumer": {"environment": "production", "provider": "", "secrets": ["AWS_DEPLOY_ROLE_ARN", "AWS_REGION", "GHCR_TOKEN", "GHCR_USER"], "service": "", "target_type": "ec2_ssm"}, "contract_version": "1.0", "producer": {"digest": null, "image": "", "platform": "linux/amd64", "registry": "ghcr.io", "scan_result": "", "tag": "", "type": "container_registry"}, "requirements": {"digest_required": true, "healthcheck": "/", "secrets_closed_set": true}}
+        {"ci_workflow_name": "CI", "consumer": {"environment": "production", "provider": "", "secrets": ["AWS_DEPLOY_ROLE_ARN", "ECR_REPOSITORY_URL", "ECS_CLUSTER_NAME", "ECS_SERVICE_NAME"], "service": "", "target_type": "ecs_fargate"}, "contract_version": "1.0", "producer": {"digest": null, "image": "", "platform": "linux/amd64", "registry": "ghcr.io", "scan_result": "", "tag": "", "type": "container_registry"}, "requirements": {"digest_required": true, "healthcheck": "/health", "secrets_closed_set": true}}
         CONTRACT_JSON
         digest="${{ steps.push.outputs.digest }}"
         if [ -z "$digest" ] || [ "$digest" = "null" ]; then
