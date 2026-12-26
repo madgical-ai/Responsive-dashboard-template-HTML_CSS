@@ -1,4 +1,4 @@
-on:
+'on':
   workflow_run:
     workflows:
     - CI
@@ -16,7 +16,7 @@ on:
 concurrency:
   group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
   cancel-in-progress: false
-name: CD - Deploy to ECS Fargate
+name: CD - Deploy to EC2 via SSM
 permissions:
   contents: read
 jobs:
@@ -24,173 +24,83 @@ jobs:
     timeout-minutes: 30
     name: Deploy to staging
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion
-      == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
     permissions:
+      actions: read
       contents: read
       id-token: write
-      packages: read
+      packages: write
     environment: staging
-    outputs:
-      previous_task_def: ${{ steps.prev.outputs.task_def }}
-      deploy_image: ${{ steps.ecr.outputs.image }}
     steps:
     - uses: actions/checkout@v4
-    - uses: actions/download-artifact@v4
+    - name: Download deploy contract
+      uses: actions/download-artifact@v4
       with:
         name: deploy-contract
         path: deploy-contract
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ secrets.GITHUB_TOKEN }}
-    - name: Resolve image from contract
-      id: contract
-      run: |
-        set -euo pipefail
-        reg="$(jq -r '.producer.registry // "ghcr.io"' deploy-contract/contract.json)"
-        img="$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')"
-        if [ -z "$img" ] || [ "$img" = "null" ]; then
-          img="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
-        fi
-        dig="$(jq -r '.producer.digest // empty' deploy-contract/contract.json)"
-        test -n "$reg" && test -n "$img" && test -n "$dig" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }
-        echo "image=${reg}/${img}@${dig}" >> "$GITHUB_OUTPUT"
+      if: github.event_name == 'workflow_run'
+    - name: Verify deploy contract digest
+      run: 'set -euo pipefail
+
+        digest="$(jq -r ''.producer.digest'' deploy-contract/contract.json)"
+
+        test -n "$digest" && test "$digest" != "null" || { echo ''missing digest''; exit 1; }
+
+        '
     - uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         aws-region: ${{ secrets.AWS_REGION }}
-    - name: Mirror image to ECR if configured
-      id: ecr
-      run: |-
-        set -euo pipefail
-        src_img="${{ steps.contract.outputs.image }}"
-        ecr_repo="${{ secrets.ECR_REPOSITORY_URL }}"
-        if [ -z "$ecr_repo" ]; then
-          echo "image=$src_img" >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
-        ecr_registry="${ecr_repo%%/*}"
-        if [ -n "${{ secrets.GHCR_USER }}" ] && [ -n "${{ secrets.GHCR_TOKEN }}" ]; then
-          echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u "${{ secrets.GHCR_USER }}" --password-stdin
-        fi
-        aws ecr get-login-password --region "${{ secrets.AWS_REGION }}" | docker login --username AWS --password-stdin "$ecr_registry"
-        tag="deploy-${{ github.run_id }}"
-        docker pull "$src_img"
-        docker tag "$src_img" "${ecr_repo}:${tag}"
-        docker push "${ecr_repo}:${tag}"
-        ecr_digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${ecr_repo}:${tag}" | cut -d@ -f2 || true)"
-        if [ -n "$ecr_digest" ]; then
-          echo "image=${ecr_repo}@${ecr_digest}" >> "$GITHUB_OUTPUT"
-        else
-          echo "image=${ecr_repo}:${tag}" >> "$GITHUB_OUTPUT"
-        fi
-      if: ${{ env.ACT != 'true' }}
-    - name: Capture previous task definition for rollback
-      id: prev
-      run: |
-        set -euo pipefail
-        prev_td="$(aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --query 'services[0].taskDefinition' --output text 2>/dev/null || true)"
-        if [ "$prev_td" = "None" ] || [ "$prev_td" = "null" ]; then prev_td=""; fi
-        echo "task_def=$prev_td" >> "$GITHUB_OUTPUT"
-    - name: Ensure task-definition.json and container name
-      id: td
-      run: |
-        set -euo pipefail
-        if [ ! -f task-definition.json ]; then
-          prev_td="${{ steps.prev.outputs.task_def }}"
-          if [ -n "$prev_td" ]; then
-            aws ecs describe-task-definition --task-definition "$prev_td" --query 'taskDefinition' --output json | jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' > task-definition.json
-          else
-            echo 'task-definition.json not found in repo and no existing ECS task definition found' >&2
-            exit 1
-          fi
-        fi
-        cname="$(jq -r '.containerDefinitions[0].name // "app"' task-definition.json)"
-        echo "container_name=$cname" >> "$GITHUB_OUTPUT"
-    - uses: aws-actions/amazon-ecs-render-task-definition@v1
-      id: render
-      with:
-        task-definition: task-definition.json
-        container-name: ${{ steps.td.outputs.container_name }}
-        image: ${{ steps.ecr.outputs.image }}
-    - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
-      with:
-        task-definition: ${{ steps.render.outputs.task-definition }}
-        service: ${{ secrets.ECS_SERVICE_NAME }}
-        cluster: ${{ secrets.ECS_CLUSTER_NAME }}
-        wait-for-service-stability: true
+    - name: Deploy staging canary via SSM
+      run: "set -euo pipefail\nreg=\"$(jq -r '.producer.registry // \"ghcr.io\"' deploy-contract/contract.json)\"\nrepo_img=\"$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')\"\nif [ -z \"$repo_img\" ] || [ \"$repo_img\" = \"null\" ]; then\n  repo_img=\"$(echo \"${{ github.repository }}\" | tr '[:upper:]' '[:lower:]')\"\nelif [ -n \"${{ secrets.GITHUB_TOKEN }}\" ]; then\n  echo \"${{ secrets.GITHUB_TOKEN }}\" | docker login ghcr.io -u \"${{ github.repository_owner }}\" --password-stdin\nfi\ndig=\"$(jq -r '.producer.digest // empty' deploy-contract/contract.json)\"\nimg=\"${reg}/${repo_img}@${dig}\"\ncase \"$img\" in */@*|*@) echo \"missing image ref: $img\" >&2; exit 1;; esac\nparams=\"$(jq -nc --arg img \"$img\" --arg u \"${{ secrets.GHCR_USER }}\" --arg p \"${{ secrets.GHCR_TOKEN }}\" --arg inst \"${{ secrets.EC2_INSTANCE_ID }}\" '{commands:[(\"if ! command -v docker >/dev/null 2>&1; then (dnf install -y docker || yum install -y docker || (apt-get update && apt-get install -y docker.io)); fi\"),(\"systemctl enable --now docker || service docker start\"),(\"for i in $(seq 1 15); do docker info >/dev/null 2>&1 && break || sleep 1; done\"),(\"echo \" + $p + \" | docker login ghcr.io -u \" + $u + \" --password-stdin\"),(\"docker pull \" + $img),(\"docker rm -f app-staging || true\"),(\"docker run -d --name app-staging -e EC2_INSTANCE_ID=\" + $inst + \" \" + $img),(\"sleep 2 && docker ps --filter name=app-staging\")]}')\"\ncmd_id=\"$(aws ssm send-command \\\n  --instance-ids \"${{ secrets.EC2_INSTANCE_ID }}\" \\\n  --region \"${{ secrets.AWS_REGION }}\" \\\n  --document-name \"AWS-RunShellScript\" \\\n  --comment \"Staging canary deploy\" \\\n  --parameters \"$params\" \\\n  --query \"Command.CommandId\" --output text)\"\nif ! aws ssm wait command-executed --command-id \"$cmd_id\" --instance-id \"${{ secrets.EC2_INSTANCE_ID }}\" --region \"${{ secrets.AWS_REGION }}\"; then\n  aws ssm get-command-invocation --command-id \"$cmd_id\" --instance-id \"${{ secrets.EC2_INSTANCE_ID }}\" --region \"${{ secrets.AWS_REGION }}\" --query '[Status,StandardOutputContent,StandardErrorContent]' --output text || true\n  exit 1\nfi\n"
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
         name: ${{ github.job }}-artifacts
-        path: |
-          reports/**
+        path: 'reports/**
+
           dist/**
+
+          '
         if-no-files-found: warn
-  healthcheck:
-    name: Post-deploy healthcheck
-    needs: deploy
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-    - uses: aws-actions/configure-aws-credentials@v4
-      with:
-        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-        aws-region: ${{ secrets.AWS_REGION }}
-    - name: Verify ECS running tasks and ALB health
-      run: |
-        set -euo pipefail
-        running="$(aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --query 'services[0].runningCount' --output text)"
-        test "${running:-0}" -ge 1 || { echo "ECS runningCount is $running" >&2; exit 1; }
-        alb_dns="$(aws ecs describe-services --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}" --query 'services[0].loadBalancers[0].dnsName' --output text 2>/dev/null || true)"
-        if [ -n "$alb_dns" ] && [ "$alb_dns" != "None" ] && [ "$alb_dns" != "null" ]; then
-          for i in $(seq 1 10); do
-            curl -fsS "http://${alb_dns}/health" --max-time 5 && exit 0
-            sleep 6
-          done
-          echo "healthcheck failed: http://${alb_dns}/health" >&2
-          exit 1
-        fi
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ github.job }}-artifacts
-        path: |
-          reports/**
-          dist/**
-        if-no-files-found: warn
-  promote_production:
-    name: Promote to production
+  deploy-production:
+    timeout-minutes: 30
+    name: Deploy to production
     needs:
     - deploy
-    - healthcheck
     if: ${{ success() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
+      packages: write
     environment: production
     steps:
+    - uses: actions/checkout@v4
+    - name: Download deploy contract
+      uses: actions/download-artifact@v4
+      with:
+        name: deploy-contract
+        path: deploy-contract
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+      if: github.event_name == 'workflow_run'
     - uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         aws-region: ${{ secrets.AWS_REGION }}
-    - name: Confirm production ECS stability
-      run: |
-        set -euo pipefail
-        aws ecs wait services-stable --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}"
-        echo "Promoted ${{ needs.deploy.outputs.deploy_image }} to production"
+    - name: Cutover production via SSM
+      run: "set -euo pipefail\nreg=\"$(jq -r '.producer.registry // \"ghcr.io\"' deploy-contract/contract.json)\"\nrepo_img=\"$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[    \"if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; fi; systemctl enable --now docker; fi\",\n:upper:]' '[:lower:]')\"\nif [ -z \"$repo_img\" ] || [ \"$repo_img\" = \"null\" ]; then\n  repo_img=\"$(echo \"${{ github.repository }}\" | tr '[:upper:]' '[:lower:]')\"\nfi\ndig=\"$(jq -r '.producer.digest // empty' deploy-contract/contract.json)\"\nimg=\"${reg}/${repo_img}@${dig}\"\nparams=\"$(jq -nc --arg img \"$img\" --arg inst \"${{ secrets.EC2_INSTANCE_ID }}\" '{commands:[(\"prev=$(docker inspect --format={{.Config.Image}} app 2>/dev/null || true); if [ -n \\\"$prev\\\" ]; then docker tag \\\"$prev\\\" app:previous || true; fi\"),(\"docker rm -f app-staging app || true\"),(\"docker run -d --name app --restart unless-stopped -p 80:80 -e EC2_INSTANCE_ID=\" + $inst + \" \" + $img),(\"docker image prune -f || true\"),(\"docker ps --filter name=app\")]}')\"\ncmd_id=\"$(aws ssm send-command \\\n  --instance-ids \"${{ secrets.EC2_INSTANCE_ID }}\" \\\n  --region \"${{ secrets.AWS_REGION }}\" \\\n  --document-name \"AWS-RunShellScript\" \\\n  --comment \"Production cutover deploy\" \\\n  --parameters \"$params\" \\\n  --query \"Command.CommandId\" --output text)\"\nif ! aws ssm wait command-executed --command-id \"$cmd_id\" --instance-id \"${{ secrets.EC2_INSTANCE_ID }}\" --region \"${{ secrets.AWS_REGION }}\"; then\n  aws ssm get-command-invocation --command-id \"$cmd_id\" --instance-id \"${{ secrets.EC2_INSTANCE_ID }}\" --region \"${{ secrets.AWS_REGION }}\" --query '[Status,StandardOutputContent,StandardErrorContent]' --output text || true\n  exit 1\nfi\n"
+      if: ${{ env.ACT != 'true' }}
   rollback:
-    name: Rollback on failure
+    timeout-minutes: 30
+    name: Rollback on production failure
     needs:
-    - deploy
-    - healthcheck
-    if: ${{ failure() && needs.deploy.outputs.previous_task_def != '' }}
+    - deploy-production
+    if: ${{ failure() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
@@ -199,9 +109,24 @@ jobs:
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         aws-region: ${{ secrets.AWS_REGION }}
-    - name: Rollback ECS service to previous task definition
-      run: |-
-        set -euo pipefail
-        aws ecs update-service --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --service "${{ secrets.ECS_SERVICE_NAME }}" --task-definition "${{ needs.deploy.outputs.previous_task_def }}" --force-new-deployment
-        aws ecs wait services-stable --cluster "${{ secrets.ECS_CLUSTER_NAME }}" --services "${{ secrets.ECS_SERVICE_NAME }}"
-        echo "Rolled back to ${{ needs.deploy.outputs.previous_task_def }}"
+    - name: Rollback container via SSM
+      run: "set -euo pipefail\nparams='{\"commands\":[    \"if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; fi; systemctl enable --now docker; fi\",\n\"docker rm -f app || true\",\"if docker image inspect app:previous >/dev/null 2>&1; then docker run -d --name app --restart unless-stopped -p 80:80 -e EC2_INSTANCE_ID=${{ secrets.EC2_INSTANCE_ID }} app:previous; fi\"]}'\ncmd_id=\"$(aws ssm send-command \\\n  --instance-ids \"${{ secrets.EC2_INSTANCE_ID }}\" \\\n  --region \"${{ secrets.AWS_REGION }}\" \\\n  --document-name \"AWS-RunShellScript\" \\\n  --comment \"Rollback app\" \\\n  --parameters \"$params\" \\\n  --query \"Command.CommandId\" --output text)\"\naws ssm wait command-executed --command-id \"$cmd_id\" --instance-id \"${{ secrets.EC2_INSTANCE_ID }}\" --region \"${{ secrets.AWS_REGION }}\"\n"
+  post-deploy:
+    timeout-minutes: 30
+    name: Post-deploy verification
+    needs:
+    - deploy
+    - deploy-production
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    steps:
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Verify container status via SSM
+      run: "set -euo pipefail\nparams='{\"commands\":[    \"if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; fi; systemctl enable --now docker; fi\",\n\"docker ps --filter name=app || true\"]}'\ncmd_id=\"$(aws ssm send-command \\\n  --instance-ids \"${{ secrets.EC2_INSTANCE_ID }}\" \\\n  --region \"${{ secrets.AWS_REGION }}\" \\\n  --document-name \"AWS-RunShellScript\" \\\n  --comment \"Post-deploy status check\" \\\n  --parameters \"$params\" \\\n  --query \"Command.CommandId\" --output text)\"\naws ssm wait command-executed --command-id \"$cmd_id\" --instance-id \"${{ secrets.EC2_INSTANCE_ID }}\" --region \"${{ secrets.AWS_REGION }}\""

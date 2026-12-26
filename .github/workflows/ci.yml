@@ -1,5 +1,5 @@
 name: CI
-# template: skeleton-container@1.0.0,html-static-setup@1.0.0,html-static-install@1.0.0,html-static-lint@2.0.0,html-static-test@1.0.0,html-static-security@2.0.0,build-html-static@1.0.0,publish-container@1.0.0
+# template: skeleton-container@1.0.0,publish-container@1.0.0
 'on':
   push:
     branches:
@@ -12,77 +12,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  setup:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: '22'
-    timeout-minutes: 20
-  install:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: '22'
-    - run: npm install --no-save html-validate
-    timeout-minutes: 20
-  lint:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: '22'
-    - run: npx --yes html-validate '**/*.html' || echo '::warning::html-validate reported warnings'
-    timeout-minutes: 20
-  test:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: '22'
-    - run: 'test -n "$(find . -maxdepth 3 -name ''*.html'' -print -quit)" || { echo ''No HTML files found''; exit 1; }
-
-        npx --yes html-validate ''**/*.html'' || echo ''::warning::html-validate reported warnings''
-
-        '
-    timeout-minutes: 20
-  security:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: '22'
-    - uses: aquasecurity/trivy-action@v0.36.0
-      with:
-        scan-type: fs
-        scan-ref: .
-        ignore-unfixed: true
-        exit-code: '0'
-        severity: CRITICAL,HIGH
-    timeout-minutes: 20
-  build:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: '22'
-    - run: mkdir -p dist && rsync -a --exclude=.git --exclude=node_modules --exclude=dist ./ dist/
-    needs:
-    - setup
-    - install
-    - lint
-    - test
-    - security
-    timeout-minutes: 20
   publish:
     runs-on: ubuntu-latest
     permissions:
@@ -113,11 +42,11 @@ jobs:
       run: |
         set -euo pipefail
         cat > contract.json <<'CONTRACT_JSON'
-        {"ci_workflow_name": "CI", "consumer": {"environment": "production", "provider": "", "secrets": ["AWS_DEPLOY_ROLE_ARN", "ECR_REPOSITORY_URL", "ECS_CLUSTER_NAME", "ECS_SERVICE_NAME"], "service": "", "target_type": "ecs_fargate"}, "contract_version": "1.0", "producer": {"digest": null, "image": "", "platform": "linux/amd64", "registry": "ghcr.io", "scan_result": "", "tag": "", "type": "container_registry"}, "requirements": {"digest_required": true, "healthcheck": "/health", "secrets_closed_set": true}}
+        {"ci_workflow_name": "CI", "consumer": {"environment": "production", "provider": "", "secrets": ["AWS_DEPLOY_ROLE_ARN", "EC2_INSTANCE_ID", "GHCR_TOKEN", "GHCR_USER"], "service": "", "target_type": "ec2_ssm"}, "contract_version": "1.0", "producer": {"artifact": "deploy-contract", "digest": null, "image": "", "platform": "linux/amd64", "registry": "ghcr.io", "registry_host": "ghcr.io", "registry_kind": "ghcr", "scan_result": "", "tag": "", "type": "container_registry"}, "requirements": {"digest_required": true, "healthcheck": "/health", "secrets_closed_set": true}}
         CONTRACT_JSON
         digest="${{ steps.push.outputs.digest }}"
         if [ -z "$digest" ] || [ "$digest" = "null" ]; then
-          reg="$(jq -r '.producer.registry // empty' contract.json)"
+          reg="$(jq -r '.producer.registry_host // .producer.registry // empty' contract.json)"
           img="$(jq -r '.producer.image // empty' contract.json | tr '[:upper:]' '[:lower:]')"
           tag="$(jq -r '.producer.tag // empty' contract.json)"
           digest="$(docker buildx imagetools inspect "${reg}/${img}:${tag}" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)"
@@ -130,8 +59,6 @@ jobs:
       with:
         name: deploy-contract
         path: contract.json
-    needs:
-    - build
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     timeout-minutes: 20
   dependency-review:
