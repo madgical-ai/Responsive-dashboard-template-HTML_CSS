@@ -53,7 +53,7 @@ jobs:
         if [ -f deploy-contract/contract.json ]; then
           echo "image=$(jq -r '.producer.registry + "/" + (.producer.image // "${{ github.repository }}" | ascii_downcase) + ":" + .producer.digest' deploy-contract/contract.json)" >> $GITHUB_OUTPUT
         else
-          echo "image=ghcr.io/${{ github.repository }}:${{ github.sha }}" >> $GITHUB_OUTPUT
+          echo "image=ghcr.io/${{ github.repository }}:${{ inputs.image_tag || github.sha }}" >> $GITHUB_OUTPUT
         fi
     - name: Configure AWS credentials
       uses: aws-actions/configure-aws-credentials@v4
@@ -66,9 +66,6 @@ jobs:
           IMAGE="ghcr.io/${{ github.repository }}:${{ inputs.image_tag || github.sha }}"
         else
           IMAGE="${{ steps.contract.outputs.image }}"
-        fi
-        if [ -n "${{ secrets.GITHUB_TOKEN }}" ]; then
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.repository_owner }}" --password-stdin
         fi
 
         COMMANDS_JSON=$(jq -n \
@@ -174,8 +171,7 @@ jobs:
           --arg cmd1 "docker stop ${{ env.DEPLOYMENT_NAME }} || true" \
           --arg cmd2 "docker rm ${{ env.DEPLOYMENT_NAME }} || true" \
           --arg cmd3 "docker run -d --name ${{ env.DEPLOYMENT_NAME }} -p 80:80 --restart unless-stopped ghcr.io/${{ github.repository }}:$PREVIOUS_TAG" \
-          --arg cmd0 "if ! command -v docker >/dev/null 2>&1; then if command -v dnf >/dev/null 2>&1; then dnf install -y docker; elif command -v yum >/dev/null 2>&1; then yum install -y docker; elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y docker.io; fi; systemctl enable --now docker; fi" \
-          '{commands: [$cmd0, $cmd1, $cmd2, $cmd3]}')
+          '{commands: [$cmd1, $cmd2, $cmd3]}')
 
         COMMAND_ID=$(aws ssm send-command \
           --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
